@@ -22,10 +22,13 @@ const {
  * run and nothing when verbose logging is off.
  *
  * @param {object} input Config carrying `TRACE_GROUP_CYCLE`, the label to print, the shared
- * packet buffer, the root session and an optional reservation count.
+ * packet buffer, the root session and an optional reservation count. When `count` is not passed
+ * the group size comes from `config.RESERVATION_GROUP_COUNT` (falling back to 59), so the
+ * lever-1 bench knob sizes every group — pre-pin, pin, copy and address — uniformly.
  * @returns {object} The group object `openReservationGroup` returns, unchanged.
  */
-export function openReservationGroupCycle({config, label, pktBuf, rootSession, count = 59}) {
+export function openReservationGroupCycle({config, label, pktBuf, rootSession,
+    count = config?.RESERVATION_GROUP_COUNT || 59}) {
     const traced = config?.TRACE_GROUP_CYCLE === true && isVerboseLogging();
 
     if (!traced) {

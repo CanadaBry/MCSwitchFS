@@ -104,7 +104,12 @@ export async function openFspSessions({helpers}) {
         ...handles, rootSession, savedHandle, temporaryHandle
     });
 
-    const saveMount = getMountHandle("save");
+    /*
+     * BedROP/Minecraft port: MC has no "save" mount — the writable user content
+     * lives under "user0" (verified live by the foundation probe). The mount
+     * name is overridable for benches via globalThis.__CIVSWITCHFS_MOUNT__.
+     */
+    const saveMount = getMountHandle(globalThis.__CIVSWITCHFS_MOUNT__ || "user0");
 
     if (!saveMount) {
         cleanupHandles();
@@ -597,6 +602,19 @@ export function buildIpcRequests({
 
     // W1's IStorage::Read receives WAVE_READ_SIZE bytes through this B descriptor.
     const bottleneckRecv = allocPage(config.WAVE_READ_SIZE + 0x2000);
+
+    /*
+     * The recv buffer is the one allocation whose size the port deliberately grows (1 MiB
+     * on MC, see WAVE_READ_SIZE), and a failed malloc here would leave the B descriptor
+     * pointing at address 0 — a wave that writes into null instead of missing harmlessly.
+     * Fail closed so setup reports the allocation instead of sending a poisoned packet.
+     * (allocPage returns 0n when malloc fails; the 13 REQ pages above are tracked and
+     * released by the attempt-end cleanup either way.)
+     */
+    if (!bottleneckRecv) {
+        return {ok: false, error: "bottleneck-recv-alloc-failed"};
+    }
+
     prepareIpcStorageReadPacket(REQ[1], 0, config.WAVE_READ_SIZE, bottleneckRecv);
 
     // Roles 2-5: fragment cmd 1002

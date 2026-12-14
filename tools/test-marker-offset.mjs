@@ -31,7 +31,7 @@ assert.ok(Array.isArray(baseConfig.MARKER_OFFSET_SCHEDULE));
 /*
  * PAYLOAD_BYTES is a floor, not a ceiling: the payload grows past it when the marker needs
  * the room, so a scheduled aim above the floor is still valid. What the test pins is the hard
- * limit, the five 0x800 pieces the transport can carry.
+ * limit, the five SLOT_SIZE pieces the transport can carry.
  */
 const MAXIMUM_PAYLOAD_BYTES = baseConfig.SLOT_SIZE * 5;
 
@@ -40,6 +40,9 @@ assert.equal(baseConfig.PAYLOAD_BYTES % baseConfig.SLOT_SIZE, 0,
              "a fixed length has to stay piece-aligned");
 assert.ok(baseConfig.PAYLOAD_BYTES <= MAXIMUM_PAYLOAD_BYTES,
           "a fixed length cannot exceed the transport pieces");
+/* The no-shot fallback tracks the derivation law: PINNING_ALLOCATION_BYTES + SLOT_SIZE + 0x10.
+ * At the shipped 0x800 pieces that law gives 0x2340, the Civ 7 calibration point. */
+assert.equal(baseConfig.MARKER_OFFSET, 0x1B30 + baseConfig.SLOT_SIZE + 0x10);
 assert.equal(baseConfig.MARKER_OFFSET, 0x2340);
 
 /*
@@ -62,6 +65,16 @@ for (const armed of baseConfig.MARKER_OFFSET_SCHEDULE) {
     assert.ok(armed >= 4 && armed + 18 + 1 <= MAXIMUM_PAYLOAD_BYTES,
               "scheduled marker 0x" + armed.toString(16) + " leaves the payload window");
 }
+
+/*
+ * The no-shot floor spans at least two pieces: the normalizer bug only fires on a
+ * multi-buffer path, so a floor that fits in one SLOT_SIZE piece would make every
+ * sub-slot aim — including the whole bench-A schedule — a single-message path that never
+ * reaches the copy. The ladder is immune (a shot carries its own payloadBytes), which is
+ * exactly why this default needs its own pin.
+ */
+assert.ok(baseConfig.PAYLOAD_BYTES >= baseConfig.SLOT_SIZE * 2,
+          "the no-shot floor keeps even a sub-slot aim multi-message");
 
 /*
  * Whatever PAYLOAD_BYTES is armed to, the production marker still fills all five pieces.
@@ -107,13 +120,29 @@ function readPayload(captured, length, config) {
 
 function expectedDescriptors(payloadLength, config) {
     const descriptors = [];
+    const fragmentRoles = Array.isArray(config.FRAGMENT_ROLES) ? config.FRAGMENT_ROLES
+        : [2, 3, 4, 5];
+    const pieceCount = Math.ceil(payloadLength / config.SLOT_SIZE);
 
-    for (let piece = 1; piece * config.SLOT_SIZE < payloadLength; piece++) {
+    for (let piece = 1; piece < pieceCount; piece++) {
         descriptors.push({
-            request: REQ[piece + 1],
+            request: REQ[fragmentRoles[piece - 1]],
             mode: 8,
             buffer: fragmentBufs[piece - 1],
             length: Math.min(config.SLOT_SIZE, payloadLength - piece * config.SLOT_SIZE)
+        });
+    }
+
+    /*
+     * The roles past the reached pieces stay armed with a single filler byte each, in role
+     * order, after the fragment descriptors — the same shape configurePayload produces.
+     */
+    for (const role of fragmentRoles.slice(pieceCount - 1)) {
+        descriptors.push({
+            request: REQ[role],
+            mode: 8,
+            buffer: fragmentBufs[role - 2],
+            length: 1
         });
     }
 
@@ -139,12 +168,17 @@ function expectedDescriptors(payloadLength, config) {
                                          productionConfig));
 }
 
-// ----- a natural payload drops one transport piece per 0x800 -----
+// ----- a natural payload drops one transport piece per SLOT_SIZE -----
 
 {
     /* PAYLOAD_BYTES = 0 keeps the natural length; the shipped config pads instead. */
     const config = {...baseConfig, PAYLOAD_BYTES: 0};
-    const markerOffset = 0x1740;
+    /*
+     * The marker sits past one piece so the payload spans two: at 0x800 pieces a marker below
+     * 0x800 would reach no fragment at all and exercise nothing. 0xE00 + tail = 0xE05, so
+     * piece 1 carries 0x605 and the three roles past it are spares.
+     */
+    const markerOffset = 0xE00;
     const {captured, result} = buildPayload(markerOffset, config);
 
     assert.equal(result.configured, true);
@@ -158,14 +192,17 @@ function expectedDescriptors(payloadLength, config) {
      * filler byte instead of their setup descriptor, so the role list never changes shape.
      */
     assert.equal(captured.descriptors.length, 4);
-    assert.deepEqual(captured.descriptors.slice(2).map(entry => entry.length), [1, 1],
+    assert.equal(captured.descriptors[0].length, payloadLength - config.SLOT_SIZE,
+                 "the reached fragment carries its piece length");
+    assert.deepEqual(captured.descriptors.slice(1).map(entry => entry.length), [1, 1, 1],
                      "unused fragments carry one filler byte");
 }
 
 // ----- a fixed payload holds the transport geometry at any marker -----
 
 {
-    const config = {...baseConfig, PAYLOAD_BYTES: 0x2800};
+    /* The full five-piece window: every descriptor armed at the slot size whatever the marker. */
+    const config = {...baseConfig, PAYLOAD_BYTES: MAXIMUM_PAYLOAD_BYTES};
     const markerOffset = 0x1740;
     const {captured, result} = buildPayload(markerOffset, config);
 
@@ -189,7 +226,8 @@ function expectedDescriptors(payloadLength, config) {
 // ----- a fixed payload shorter than the payload never truncates it -----
 
 {
-    const config = {...baseConfig, PAYLOAD_BYTES: 0x800};
+    /* One piece of fixed length is below the natural payload (marker 0x2340 + tail). */
+    const config = {...baseConfig, PAYLOAD_BYTES: baseConfig.SLOT_SIZE};
     const markerOffset = baseConfig.MARKER_OFFSET;
     const {captured, result} = buildPayload(markerOffset, config);
 
@@ -207,7 +245,9 @@ function expectedDescriptors(payloadLength, config) {
     const cases = [
         {config: {...baseConfig, PAYLOAD_BYTES: 0x900}, markerOffset: 0x2340,
             error: "payload-bytes-not-aligned", label: "unaligned length"},
-        {config: {...baseConfig, PAYLOAD_BYTES: 0x3000}, markerOffset: 0x2340,
+        /* Aligned to the slot size but past the five-piece limit: trips the length check,
+         * not the alignment check. */
+        {config: {...baseConfig, PAYLOAD_BYTES: 0xC000}, markerOffset: 0x2340,
             error: "payload-bytes-too-large", label: "length beyond the pieces"},
         {config: {...baseConfig}, markerOffset: baseConfig.SLOT_SIZE * (fragmentBufs.length + 1),
             error: "marker-out-of-range", label: "marker beyond the payload"}

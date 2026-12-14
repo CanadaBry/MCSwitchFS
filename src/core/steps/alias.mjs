@@ -1089,6 +1089,8 @@ export async function installCacheAlias({
                                                          wResult.rejections, wResult.counterVector,
                                                          formatWaveOutcome(wResult)));
 
+                    await verboseLog(formatWaveTimingLine(stepIdx, steps.length, stepAttempts, wResult));
+
                     if (stepHardFailure) {
                         allStepsOk = false;
                         break;
@@ -1364,6 +1366,37 @@ function formatAcceptedCopyWaveDetails(result) {
     }
 
     return details + formatStepState(result?.counterVector?.after);
+}
+
+/*
+ * One line of per-wave role timing, straight from what analyzeWave already collected.
+ * The margin gate reports the distance between bottleneck.end and guard1.start, but not
+ * the two durations that produce it. This line separates "the bottleneck read finished
+ * too early" (short bn duration, save-backend serialization) from "the guards fired too
+ * late" (long bn, late g0/g1 starts, scheduling), using data that costs no extra request.
+ * All times are µs relative to the trigger span's start; a role whose SEND never
+ * completed reads as "-". samp= is the trigger's abort sampling: completed /
+ * earlyHole / spacing, any non-zero cell sets abort=1.
+ */
+function formatWaveTimingLine(stepIdx, stepCount, waveNo, result) {
+    const timings = result?.roleTimings || {};
+    const samples = result?.guardSamples || {};
+    const margin = result?.marginUsRaw;
+
+    const fmt = (label) => {
+        const timing = timings[label];
+        return timing ? timing.relStartUs + "+" + timing.durationUs : "-";
+    };
+
+    return "TIMING copy " + (stepIdx + 1) + "/" + stepCount + " w" + waveNo +
+        " margin=" + (Number.isFinite(margin) ? Math.round(margin) : "?") +
+        "µs abort=" + (result?.triggerAborted ? 1 : 0) +
+        " samp=" + (samples.completed ?? "?") + "/" + (samples.earlyHole ?? "?") +
+        "/" + (samples.spacing ?? "?") +
+        " bn=" + fmt("bottleneck") +
+        " g0=" + fmt("guard0") +
+        " g1=" + fmt("guard1") +
+        " tr=" + fmt("trigger");
 }
 
 /**

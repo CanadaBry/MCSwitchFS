@@ -12,6 +12,27 @@ var SVC_0F_ENCODING = 0xD40001E1n;
 var RET_ENCODING = 0xD65F03C0n;
 
 /*
+ * Fixed worker scheduling for the BedROP/Minecraft port.
+ *
+ * Upstream CivSwitchFS borrows a priority and core from a live game thread by
+ * walking the SDK's private nn::os thread-manager list (THREAD_MANAGER_PTR).
+ * That global and its node layout are private implementation details that differ
+ * between SDK builds; Minecraft's is not derived (see
+ * bedrop-fs/offsets/mc-offsets.json "_thread_scheduling"). svcCreateThread takes
+ * the core directly, so the wave runs on a fixed contiguous priority range on one
+ * pinned core instead — no live-thread walk, no private layout.
+ *
+ * Bench knobs. The bedROPfs porting notes (cross-reference only, not verified on
+ * this port) measured this kernel accepting priorities up to 0x3A and refusing
+ * 0x3C with result 0xE001, and ran a 17-worker wave clean at base 0x28. The
+ * 13-slot wave here spans base..base+12 = 0x28..0x34. If the canary bench shows
+ * WAVE CREATE FAILED / WAVE START FAILED with non-zero rcs, raise the base
+ * numerically (lower priority).
+ */
+var FIXED_WORKER_PRIORITY = 0x28; // base of the contiguous worker priority range
+var FIXED_WORKER_CORE = 0;        // single core the whole wave pins to
+
+/*
  * Scan SDK memory around the known SVC_GetThreadCoreMask wrapper for the
  * svc #0x0F (SetThreadCoreMask) trampoline. A match only counts when a ret sits
  * on the very next instruction, which is what a standalone SVC wrapper looks
@@ -25,6 +46,15 @@ function findSvcSetCoreMask() {
     }
 
     var base = SVC_GetThreadCoreMask;
+
+    /*
+     * This port pre-sets SVC_SetThreadCoreMask in offsets.js, so the scan below
+     * is a fallback only. Guard the anchor: it is 0n here, and a read at 0 would
+     * fault instead of failing the scan.
+     */
+    if (base === 0n) {
+        return 0n;
+    }
 
     for (var off = 0; off < 0x40; off += 4) {
         var addr = base + BigInt(off);
@@ -60,85 +90,18 @@ function pinWorkerToCore(handle, core) {
 }
 
 /*
- * Walk the nn::os thread manager linked list and pick up a valid priority and
- * core mask from a live game thread.
- *
- * Returns { priority, core, handle, nodes }, or null when the walk fails.
+ * Fixed worker scheduling (see FIXED_WORKER_PRIORITY above). Returns the same
+ * { priority, core, handle, nodes } shape the manager-list walk used to return,
+ * so setup step S1 and the wave orchestration are unchanged. The handle/nodes
+ * fields are zero: nothing was borrowed from a live thread.
  */
 function borrowThreadScheduling() {
-    var manager = read64(THREAD_MANAGER_PTR);
-
-    if (!manager || manager === 0n) {
-        return null;
-    }
-
-    var sentinel = manager + 0xF8n;
-    var node = read64(manager + 0xF8n);
-    var seen = {};
-    var best = null;
-    var i = 0;
-
-    for (; i < 64 && node !== sentinel && node !== 0n; i++) {
-        var key = node.toString();
-
-        if (seen[key]) {
-            break;
-        }
-
-        seen[key] = true;
-
-        var handle = Number(read32(node + 0x1B0n)) >>> 0;
-        var next = read64(node);
-
-        if (handle > 0 && handle < 0xFFFF8000) {
-            var prioBuf = allocPage(0x10);
-            write64(prioBuf, 0n);
-            var rc = call_rop(SVC_GetThreadPriority, prioBuf, BigInt(handle));
-
-            if (rc === 0n) {
-                var prio = Number(read32(prioBuf)) >>> 0;
-                var maskBuf = allocPage(0x20);
-                write64(maskBuf, 0n);
-                write64(maskBuf + 8n, 0n);
-                var rc2 = call_rop(SVC_GetThreadCoreMask, maskBuf, maskBuf + 8n, BigInt(handle));
-
-                if (rc2 === 0n) {
-                    var idealCore = Number(read32(maskBuf)) >>> 0;
-                    var mask = read64(maskBuf + 8n);
-
-                    if (prio > 0 && prio < 64 && mask > 0n) {
-                        var useCore = idealCore;
-
-                        if (useCore === 0xFFFFFFFF || useCore > 7) {
-                            for (var bit = 0; bit < 8; bit++) {
-                                if (mask & (1n << BigInt(bit))) {
-                                    useCore = bit;
-                                    break;
-                                }
-                            }
-                        }
-
-                        if (!best || prio < best.priority) {
-                            best = {
-                                priority: prio,
-                                core: useCore,
-                                handle: handle
-                            };
-                        }
-                    }
-                }
-            }
-        }
-
-        node = next;
-    }
-
-    if (!best) {
-        return null;
-    }
-
-    best.nodes = i;
-    return best;
+    return {
+        priority: FIXED_WORKER_PRIORITY,
+        core: FIXED_WORKER_CORE,
+        handle: 0,
+        nodes: 0
+    };
 }
 
 // ----- Raw-thread frame building -----

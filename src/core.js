@@ -47,6 +47,7 @@ import {
 import {createFspIdentityHelpers} from "./core/helpers/index.mjs";
 import {canSafelyRetryAttempt, isSafeToRestartAfterFailure} from "./core/helpers/safety-verdict.mjs";
 import {runPromotionStep} from "./core/steps/promotion.mjs";
+import {runElevatedFsStage} from "./core/steps/elevated-fs.mjs";
 import {
     formatAddressResults,
     formatAliasPrefixProbe,
@@ -102,6 +103,43 @@ const RETRY_PAUSE_MS = 100;
 // ----- Entry point -----
 
 export async function run() {
+    /*
+     * BedROP port: the loader's own globalThis.log is the socket stream the PC
+     * sender reads. installLoaderLogPatch() below would swap it for an on-screen
+     * <pre> panel — a Civ 7 UI feature that paints a full-screen overlay which
+     * stays stuck on the game afterwards — and forward each line only to a
+     * persistence layer BedROP never sets, so the run would log into a void.
+     * BedROP wants the plain socket log: hand globalThis.log a no-op .clear so
+     * installLoaderLogPatch early-returns (it skips when log.clear is already a
+     * function) and BedROP's log survives untouched. The forwarder stays as a
+     * fallback in case the patch lands anyway. The Civ 7 loader is unaffected.
+     */
+    const markLogClearable = fn => {
+        try {
+            if (typeof fn === "function" && typeof fn.clear !== "function") {
+                fn.clear = function () {};
+            }
+        } catch {}
+    };
+
+    if (typeof globalThis.log === "function") {
+        if (typeof globalThis.__CIVSWITCHFS_PERSIST_LOG_FORWARDER__ !== "function") {
+            globalThis.__CIVSWITCHFS_PERSIST_LOG_FORWARDER__ = globalThis.log;
+        }
+
+        // installLoaderLogPatch reads hostWindow = globalThis.window || globalThis
+        // and skips when hostWindow.log.clear is already a function. Mark both the
+        // global log and a separate window.log (if BedROP exposes one) so the patch
+        // early-returns no matter which object it reads.
+        markLogClearable(globalThis.log);
+
+        try {
+            if (globalThis.window && globalThis.window.log !== globalThis.log) {
+                markLogClearable(globalThis.window.log);
+            }
+        } catch {}
+    }
+
     installLoaderLogPatch();
 
     let logRelay = null;
@@ -1201,7 +1239,14 @@ function resolveShotPlan(runControl) {
     const overBudget = [];
 
     for (const shot of ladder.shots) {
-        const composition = planShotComposition({guardCount: shot.guardCount, aim: shot.aim});
+        /*
+         * The composition budget must count pieces at the configured SLOT_SIZE, not the
+         * function's 0x800 default: at 0x2000 pieces the same 8-slot budget reaches run 11, and
+         * computing at the default would keep rejecting the run 5+ rungs the wider slot size
+         * just made reachable. See the SLOT_SIZE rationale in config.mjs.
+         */
+        const composition = planShotComposition({guardCount: shot.guardCount, aim: shot.aim,
+            slotSize: base.SLOT_SIZE});
 
         if (!composition) {
             overBudget.push(shot.runPages);
@@ -1738,6 +1783,13 @@ async function promotePidOne(ctx) {
 
     ctx.workerStateSafe = false;
 
+    const onElevatedStage = config.ELEVATED_FS_PROOF
+        ? function(hookInput) {
+            return runElevatedFsStage({...hookInput,
+                scratchDir: ctx.scratch?.SCRATCH_DIR || "/hole"});
+        }
+        : undefined;
+
     const promotion = await runPromotionStep({
         config, addressPlan: address.addressPlan,
         addressCopy: address.addressCopy,
@@ -1746,7 +1798,9 @@ async function promotePidOne(ctx) {
         domainSession: handles.domainSession,
         helpers, rootStageVerified: address.rootStageVerified,
         verifiedIdentityTargets: address.verifiedIdentityTargets,
-        workerStateSafe: address.addressCopy.workerStateSafe
+        workerStateSafe: address.addressCopy.workerStateSafe,
+        savedHandle: handles.savedHandle,
+        onElevated: onElevatedStage
     });
 
     const outcome = promotion?.promotionOutcome || {};

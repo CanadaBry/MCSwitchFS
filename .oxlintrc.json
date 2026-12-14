@@ -10,6 +10,8 @@
     "globals": {
         "AnalysisBytes": "writable",
         "CachePlan": "writable",
+        "FIXED_WORKER_CORE": "writable",
+        "FIXED_WORKER_PRIORITY": "writable",
         "FRAME_RESULT": "writable",
         "FRAME_SENTINEL": "writable",
         "FRAME_STEP": "writable",

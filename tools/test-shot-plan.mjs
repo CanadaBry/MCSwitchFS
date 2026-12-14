@@ -474,9 +474,18 @@ assert.equal(classifyShotVerdict(null), "unreadable");
 {
     const rungs = planAimLadder({guardCount: 4});
 
-    assert.deepEqual(rungs.map(rung => rung.runPages), [2, 3, 4],
+    /*
+     * The MC ladder bench raised LADDER_MAX_RUN_PAGES to 12 (bedrop-fs, 2026-12-13): the MC run is
+     * >= 5, proven by run 4's own short readback, so the ladder needs rungs above the Civ 7 range.
+     * The structure is unchanged — run 1 still has no positive distance at eight chunks, so the
+     * ladder still starts at run 2, and each aim is still its own run's distance.
+     */
+    assert.deepEqual(rungs.map(rung => rung.runPages),
+                     [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
                      "the one-page run has no positive distance at eight chunks");
-    assert.deepEqual(rungs.map(rung => rung.aim), [0x670, 0x1670, 0x2670],
+    assert.deepEqual(rungs.map(rung => rung.aim),
+                     [0x670, 0x1670, 0x2670, 0x3670, 0x4670, 0x5670, 0x6670, 0x7670,
+                         0x8670, 0x9670, 0xA670],
                      "each aim is its own run's distance");
     assert.equal(rungs.every(rung => rung.guardCount === 4 && rung.guardChunks === 8), true,
                  "the ladder keeps one dose and moves the aim");
@@ -490,7 +499,12 @@ assert.equal(classifyShotVerdict(null), "unreadable");
          * one, and every larger run is farther away than this aim, so the write stays below the
          * array. Anything else would be a crossing the ladder promised not to take.
          */
-        for (let runPages = rung.runPages + 1; runPages <= 6; runPages++) {
+        /*
+         * The ceiling follows the ladder: every rung must stay short on every run above it, up to
+         * the largest rung plus margin, so a higher LADDER_MAX_RUN_PAGES cannot smuggle in a rung
+         * that would cross a run it was never proven against.
+         */
+        for (let runPages = rung.runPages + 1; runPages <= 16; runPages++) {
             const distance = predictMarkerOffset({runPages: runPages,
                 guardChunks: rung.guardChunks});
 

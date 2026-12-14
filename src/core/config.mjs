@@ -395,7 +395,17 @@ export function planSafeShots({maxRunPages = 4, maxGuards = 4, preference = null
  * inside the array, where the copy damages it while the readback reports a clean miss.
  */
 var LADDER_GUARD_COUNT = 4;
-var LADDER_MAX_RUN_PAGES = 4;
+/*
+ * MC canary (bedrop-fs, 2026-12-13). Civ 7 measured runs [2,3,4] and capped the ladder there; the
+ * MC run is larger and the ladder proved it on its own terms — every readback came back `original`
+ * (the harmless "aim fell short" verdict), and the ascending rule says a short at rung k leaves run
+ * k+1 as the smallest run still possible, so run 4's short proves the run is at least 5. With
+ * maxRunPages=4 there was no rung for run 5, so the wave stopped with "no rung is left" instead of
+ * climbing. Raised to 12 so the ladder can reach MC's run; it stops the instant a rung hits, so the
+ * higher cap only costs attempts if the run is genuinely high, where they are needed anyway. See
+ * BENCH_ATTEMPT_LIMIT for the attempt budget this climb requires.
+ */
+var LADDER_MAX_RUN_PAGES = 12;
 var LADDER_ATTEMPT_LIMIT = 4;
 /*
  * Shorts a rung must read before the ladder climbs. Two is the measured minimum: one transient
@@ -757,8 +767,30 @@ export function learnPinCost(config, measured) {
 export function createFspIdentityConfig({shot = null, attempt = 1, pathSparePhase = null} = {}) {
     // ----- Constants and configuration -----
 
+    /*
+     * Path-piece transport size (MC port, 2026-12-13). Back at 0x800. The 0x2000 raise (Lever 2)
+     * was dead at the transport layer: the pointer-buffer sweep (logs/20261213-211515-407Z.log)
+     * measured the kernel's per-request cap P at exactly 0x800 — 0x800 accepted, 0x810..0x2000
+     * all rejected 0xce01, deterministic. The buffer is allocated at 0x2000 (setup.mjs) but the
+     * kernel only ever copies 0x800 per descriptor, so a larger declared size transports nothing
+     * extra and the composition budget must be computed at the real cap. At 0x800 the 8-slot
+     * budget reaches runs 2..4 (payload aim+0x13 <= 5 pieces); run 5 needs S >= 0xAE7, which the
+     * kernel forbids. That wall is why the lever-1 bench (RESERVATION_GROUP_COUNT) exists: the
+     * run has to be shaped down into 2..4, not the piece size raised past the kernel.
+     */
     var SLOT_SIZE = 0x800;
-    var WAVE_READ_SIZE = 0x10000;    // 64 KiB IStorage::Read per wave
+    /*
+     * 1 MiB IStorage::Read per wave (MC port, 2026-12-13). The Civ 7 geometry assumed a
+     * ~2 ms bottleneck read still in flight when the guards fire; MC's content-storage
+     * read completes a 64 KiB request in ~290 µs warm (measured, logs/
+     * 20261213-zero-flip-diagnosis.md), so the margin gate (bn.end - guard1.start >= 300)
+     * failed on every wave. 1 MiB at the measured ~226 MB/s warm throughput lands ~4.4 ms
+     * (margin ~+1900 µs, 6x the floor) and keeps the read in flight through the guard and
+     * trigger phase, which is what the no-abort sampling (earlyHole/spacing) requires.
+     * The recv buffer is allocPage(size + 0x2000) and both size fields are written from
+     * this value, so nothing else needs to change; see the alloc check in buildIpcRequests.
+     */
+    var WAVE_READ_SIZE = 0x100000;
     var DIRTY_FILE_SIZE = 0x700000;  // 7 MiB dirty write (1 MiB headroom under BC save cap)
     /*
      * Consecutive attempts whose alias readback came back `original` before the run stops.
@@ -873,10 +905,32 @@ export function createFspIdentityConfig({shot = null, attempt = 1, pathSparePhas
      * ship with a diagnostic stop armed.
      *
      * Armed to "alias" for the ladder bench: the readback is the whole measurement, and
-     * stopping before discovery keeps the heap the next attempt starts from untouched. Revert
-     * to "off" before any run meant to promote.
+     * stopping before discovery keeps the heap the next attempt starts from untouched.
+     *
+     * Armed to "alias" for the Minecraft canary bench (bedrop-fs Phase 1): the flip
+     * rate is the whole measurement, and stopping before discovery keeps the heap the
+     * next attempt starts from untouched.
+     *
+     * Armed to "pre-promotion" for the bedrop-fs Phase 2 Step-1 diagnostic: runs
+     * alias -> discovery -> address qualification read-only and stops BEFORE the PID
+     * writes. That diagnostic PASSED on Minecraft (root identity verified, no PID
+     * writes), so the escalation is viable.
+     *
+     * Armed to "off" for the bedrop-fs Phase 2 Step-2 promoting run, with explicit
+     * user go-ahead: this writes PID 1 into the verified identity objects and proves
+     * User-storage access. The attempt loop exits as soon as promotion succeeds, and
+     * the retained session (globalThis.fspSrv) stays open afterwards by design.
      */
     var BENCH_STOP_AFTER = "off";
+    /*
+     * Armed for the bedrop-fs Phase 3 read-only FS proof: after a successful PID 1
+     * promotion the onElevated hook opens its own User content filesystem (command
+     * 110 + clone), walks a bounded slice of the tree (depth 3, 20 dirs), and reads
+     * the smallest file it finds (1..0x1000 bytes, /save preferred). It mutates no
+     * data and closes every handle it opens. Flip to false to promote without the
+     * proof stage; the promotion verdict itself is unaffected either way.
+     */
+    var ELEVATED_FS_PROOF = true;
     /*
      * Attempts a diagnostic run may spend. Six was a repeatability sample; a calibration run
      * needs one attempt per aim, and the reachable space needs fifteen to be covered. The
@@ -905,8 +959,15 @@ export function createFspIdentityConfig({shot = null, attempt = 1, pathSparePhas
      * (one short is one measurement, and the layout moves between attempts), which leaves four
      * to fire the proven rung. Four attempts would spend the whole budget proving the probe and
      * never measure a rate.
+     *
+     * Twenty-four for the MC ladder bench (bedrop-fs, 2026-12-13). LADDER_MAX_RUN_PAGES rose to 12
+     * because the MC run is >= 5 (run 4's short proves it), and climbing run 2 -> run 12 spends two
+     * confirmed shorts per rung: ~2*(12-2)+1 = 21 attempts to reach the top rung. Six stopped the
+     * ladder mid-climb (it had only reached run 4). The budget is a cap, not a target — the ladder
+     * stops the instant a rung hits, so a low MC run costs few attempts and the headroom is only
+     * spent when the run is high enough to need it.
      */
-    var BENCH_ATTEMPT_LIMIT = 6;
+    var BENCH_ATTEMPT_LIMIT = 24;
     /*
      * Stop the session on the first readback that puts the marker inside the descriptor array.
      *
@@ -1102,6 +1163,27 @@ export function createFspIdentityConfig({shot = null, attempt = 1, pathSparePhas
      * Zero disables the conditioning experiment.
      */
     var PRE_PIN_GROUPS = 0;
+    /*
+     * Reservation-group size: how many cmd-1200 objects each wave's group holds before W9
+     * releases it. The release is what leaves the free run below the descriptor array, so the
+     * group's chunk count is the one knob that directly sizes the run the ladder aims into.
+     *
+     * MC lever-1 bench, probe #2 (bedrop-fs, 2026-12-13). Probe #1 at 39 (logs/20261213-225737-
+     * 807Z.log) was NEGATIVE: the ladder climbed run 2 -> 3 -> 4 with every readback short and the
+     * run-4 aim moving the canary, so MC's run is still >= 5 and 59 -> 39 (one page less group)
+     * did not move it into reach. This probe drops to 19, a one-page group (19 x 0xD0 = 0xF70),
+     * the last rung of the count ladder before the group vanishes. Under a group_pages + adjacent
+     * model a hit here would mean adjacent = 3 (run = 1 + 3 = 4); another exhaust means the run is
+     * heap-dominated and the count knob is not the binding constraint. The readback is the
+     * measurement, exactly as in probe #1.
+     *
+     * Safety is unchanged by the count: the allocation-delta gate scales (count x 0xD0), the
+     * heap-restore and pre-release gates are count-independent (pre-release measures the pin/clear
+     * probe allocation, the group term cancels), and the ladder's four-guard dose lands past the
+     * array on a one-page run ("neither hit nor damaged"), so an over-shrink is a harmless miss,
+     * not a cross. Revert to 59 to restore the calibrated geometry.
+     */
+    var RESERVATION_GROUP_COUNT = 19;
     var MAX_ADDRESS_CANDIDATES = 5;
     var MAX_POOL_REFINEMENT_READS = 16;
     var MAX_POOL_ANCHOR_CANDIDATES = 4;
@@ -1248,7 +1330,10 @@ export function createFspIdentityConfig({shot = null, attempt = 1, pathSparePhas
      *
      * Armed to 0x2000 for bench A: both aims plus their headers stay inside four pieces, so
      * 0xCD0 and 0x1CD0 ship the same transport geometry and the guard dose is the only thing
-     * that differs between them. 0x2800 is the production value.
+     * that differs between them. 0x2800 is the production value. The ladder never reads this
+     * default — a shot carries its own piece-aligned payloadBytes — and the floor stays at
+     * two pieces or more so even a sub-slot aim spans a second message (the normalizer bug
+     * only fires on a multi-buffer path); test-marker-offset.mjs pins that floor.
      */
     var PAYLOAD_BYTES = Number.isSafeInteger(shot?.payloadBytes) && shot.payloadBytes > 0
         ? shot.payloadBytes : 0x2000;
@@ -1584,6 +1669,7 @@ export function createFspIdentityConfig({shot = null, attempt = 1, pathSparePhas
         CONDITION_MAX_BLOCKS_PER_STORAGE,
         CONDITION_READ_OVERHEAD_BLOCKS,
         BENCH_STOP_AFTER,
+        ELEVATED_FS_PROOF,
         DRAIN_MODE,
         DRAIN_MAX_OPENS,
         DRAIN_OPENS_SCHEDULE,
@@ -1601,6 +1687,7 @@ export function createFspIdentityConfig({shot = null, attempt = 1, pathSparePhas
         PIN_SKIP_BOTTLENECK,
         DIRECT_WARMUP_SCHEDULE,
         PRE_PIN_GROUPS,
+        RESERVATION_GROUP_COUNT,
         MAX_ADDRESS_CANDIDATES,
         MAX_POOL_REFINEMENT_READS,
         MAX_POOL_ANCHOR_CANDIDATES,

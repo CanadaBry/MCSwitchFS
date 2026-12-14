@@ -67,6 +67,7 @@ const payloadFiles = [
     path.join(SRC_DIR, "core", "helpers", "cache.mjs"),
     path.join(SRC_DIR, "core", "helpers", "wave.mjs"),
     path.join(SRC_DIR, "core", "steps", "promotion.mjs"),
+    path.join(SRC_DIR, "core", "steps", "elevated-fs.mjs"),
     path.join(SRC_DIR, "core", "logger.mjs")
 ];
 const usedBindings = new Set();
