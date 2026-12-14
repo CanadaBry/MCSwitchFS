@@ -949,14 +949,20 @@ export function createFspIdentityConfig({shot = null, attempt = 1, pathSparePhas
      * fork's chain-sd split-persist model). The chain itself carries its own
      * one-launch-per-boot ledger.
      *
-     * ARMED for the V3 gate-test validation send (2026-12-14): V1
-     * (STOP_AFTER="pm") console-verified the MC chain through the pm
-     * stage (run 20261214-041948: promotion hit attempt 1; endpoint >
-     * layout > sdk-stubs > notifier > pm all clean). With
-     * KAIHEN_STOP_AFTER="gate-test" the chain additionally runs
-     * loader-copy/api-workers/sd-materialize/sd-verify/donor/
-     * bind-sessions/gate-event/gate-test and halts before launch —
-     * nothing loader-touching runs, and the boot is not consumed.
+     * ARMED for the V4 launch send (2026-12-14): V1 (STOP_AFTER="pm",
+     * run 20261214-041948) and V3 (STOP_AFTER="gate-test", run
+     * 20261214-045513) console-verified the MC chain — V3 completed
+     * endpoint > layout > sdk-stubs > notifier > pm > loader-copy >
+     * api-workers > sd-materialize > sd-verify > donor (user0 mount) >
+     * bind-sessions > gate-event > gate-test (GTA park/restore clean)
+     * and halted by design. With KAIHEN_STOP_AFTER="" the chain runs
+     * the full sequence through launch > activate > donor-cleanup >
+     * ro-frontend > fs-process > bootstrap — HEN comes up.
+     *
+     * V4 CONSUMES THE BOOT: the launch stage starts the RO process and
+     * the chain's ledger refuses a second launch on the same boot —
+     * hard power-cycle (hold Power 15 s) afterwards. Explicit user
+     * confirmation is required before every V4 send.
      * Flip back to false for plain promotion bench runs.
      */
     var KAIHEN_ENABLED = true;
@@ -975,7 +981,7 @@ export function createFspIdentityConfig({shot = null, attempt = 1, pathSparePhas
      *                  launch stage consumes the boot; requires explicit
      *                  user confirmation before the send)
      */
-    var KAIHEN_STOP_AFTER = "gate-test";
+    var KAIHEN_STOP_AFTER = "";
     /*
      * SDK diagnostic mode (bedrop-fs addition). When true the bridge does NOT
      * load or eval the chain; instead it dumps the actual bytes at every
