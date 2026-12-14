@@ -924,13 +924,23 @@ export function createFspIdentityConfig({shot = null, attempt = 1, pathSparePhas
     var BENCH_STOP_AFTER = "off";
     /*
      * Armed for the bedrop-fs Phase 3 read-only FS proof: after a successful PID 1
-     * promotion the onElevated hook opens its own User content filesystem (command
-     * 110 + clone), walks a bounded slice of the tree (depth 3, 20 dirs), and reads
-     * the smallest file it finds (1..0x1000 bytes, /save preferred). It mutates no
-     * data and closes every handle it opens. Flip to false to promote without the
-     * proof stage; the promotion verdict itself is unaffected either way.
+     * promotion the onElevated hook lists the savedHandle (user0 mount) tree, walks
+     * the payload's own /hole scratch tree, and reads the smallest small file it
+     * finds (1..0x1000 bytes); the cmd-110 User content filesystem is the fallback.
+     * It mutates no data and closes only the handles it opens itself. Flip to false
+     * to promote without the proof stage; the promotion verdict is unaffected either
+     * way.
      */
     var ELEVATED_FS_PROOF = true;
+    /*
+     * Armed for the bedrop-fs Phase 3 write proof: after the read proof (when also
+     * armed) the hook round-trips one 64-byte file entirely inside the payload's own
+     * /hole scratch tree - create + write, commit, read back and compare, delete,
+     * commit, verify the entry is gone. Nothing outside the scratch directory is
+     * touched, and the run cleanup deletes the tree anyway. Flip to false to promote
+     * without the write proof; the promotion verdict is unaffected either way.
+     */
+    var ELEVATED_FS_WRITE_PROOF = true;
     /*
      * Attempts a diagnostic run may spend. Six was a repeatability sample; a calibration run
      * needs one attempt per aim, and the reachable space needs fifteen to be covered. The
@@ -1670,6 +1680,7 @@ export function createFspIdentityConfig({shot = null, attempt = 1, pathSparePhas
         CONDITION_READ_OVERHEAD_BLOCKS,
         BENCH_STOP_AFTER,
         ELEVATED_FS_PROOF,
+        ELEVATED_FS_WRITE_PROOF,
         DRAIN_MODE,
         DRAIN_MAX_OPENS,
         DRAIN_OPENS_SCHEDULE,

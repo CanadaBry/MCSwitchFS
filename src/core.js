@@ -48,6 +48,7 @@ import {createFspIdentityHelpers} from "./core/helpers/index.mjs";
 import {canSafelyRetryAttempt, isSafeToRestartAfterFailure} from "./core/helpers/safety-verdict.mjs";
 import {runPromotionStep} from "./core/steps/promotion.mjs";
 import {runElevatedFsStage} from "./core/steps/elevated-fs.mjs";
+import {runElevatedFsWriteStage} from "./core/steps/elevated-fs-write.mjs";
 import {
     formatAddressResults,
     formatAliasPrefixProbe,
@@ -1783,10 +1784,28 @@ async function promotePidOne(ctx) {
 
     ctx.workerStateSafe = false;
 
-    const onElevatedStage = config.ELEVATED_FS_PROOF
-        ? function(hookInput) {
-            return runElevatedFsStage({...hookInput,
-                scratchDir: ctx.scratch?.SCRATCH_DIR || "/hole"});
+    const onElevatedStage = config.ELEVATED_FS_PROOF || config.ELEVATED_FS_WRITE_PROOF
+        ? async function(hookInput) {
+            const stageInput = {...hookInput,
+                scratchDir: ctx.scratch?.SCRATCH_DIR || "/hole"};
+            const stageResults = [];
+
+            if (config.ELEVATED_FS_PROOF) {
+                stageResults.push(await runElevatedFsStage(stageInput));
+            }
+
+            if (config.ELEVATED_FS_WRITE_PROOF) {
+                stageResults.push(await runElevatedFsWriteStage(stageInput));
+            }
+
+            return {
+                completed: stageResults.every(function(stageResult) {
+                    return !!stageResult.completed;
+                }),
+                safeToRestore: stageResults.every(function(stageResult) {
+                    return !!stageResult.safeToRestore;
+                })
+            };
         }
         : undefined;
 
