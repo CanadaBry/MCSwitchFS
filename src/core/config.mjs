@@ -949,13 +949,15 @@ export function createFspIdentityConfig({shot = null, attempt = 1, pathSparePhas
      * fork's chain-sd split-persist model). The chain itself carries its own
      * one-launch-per-boot ledger.
      *
-     * ARMED for the MC-adapted chain re-validation send (2026-12-14): the
-     * chain sources now carry Minecraft offsets (bedrop-fs mc-offsets.json
-     * "kaihen", derived offline; verify-chain-adaptation 111/0). With
-     * KAIHEN_STOP_AFTER="pm" the chain halts after the pm stage — the
-     * endpoint/layout/sdk-stubs/notifier/pm stages run, nothing loader-
-     * touching runs, and the boot is not consumed. Flip back to false for
-     * plain promotion bench runs.
+     * ARMED for the V3 gate-test validation send (2026-12-14): V1
+     * (STOP_AFTER="pm") console-verified the MC chain through the pm
+     * stage (run 20261214-041948: promotion hit attempt 1; endpoint >
+     * layout > sdk-stubs > notifier > pm all clean). With
+     * KAIHEN_STOP_AFTER="gate-test" the chain additionally runs
+     * loader-copy/api-workers/sd-materialize/sd-verify/donor/
+     * bind-sessions/gate-event/gate-test and halts before launch —
+     * nothing loader-touching runs, and the boot is not consumed.
+     * Flip back to false for plain promotion bench runs.
      */
     var KAIHEN_ENABLED = true;
     /*
@@ -973,7 +975,7 @@ export function createFspIdentityConfig({shot = null, attempt = 1, pathSparePhas
      *                  launch stage consumes the boot; requires explicit
      *                  user confirmation before the send)
      */
-    var KAIHEN_STOP_AFTER = "pm";
+    var KAIHEN_STOP_AFTER = "gate-test";
     /*
      * SDK diagnostic mode (bedrop-fs addition). When true the bridge does NOT
      * load or eval the chain; instead it dumps the actual bytes at every

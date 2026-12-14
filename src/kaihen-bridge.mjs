@@ -53,7 +53,8 @@ function retainedKaihenState() {
         candidateHandle: memory.candidateHandle,
         storageSize: memory.storageSize,
         endpoint: memory.endpoint,
-        domainLayout: memory.domainLayout
+        domainLayout: memory.domainLayout,
+        identityObjects: memory.identityObjects
     };
 }
 
@@ -211,6 +212,15 @@ export async function runKaihenBridge(config = {}) {
     if (!state) {
         await log("KAIHEN: promotion did not retain a session — kaiHEN not " +
                         "started; hard power-off (hold Power for 15 seconds), then boot " + "again to retry");
+        return false;
+    }
+
+    // Fail fast on a part-1 build that predates the identityObjects handoff:
+    // the chain's loader-copy stage would die mid-run with a TypeError
+    // instead of a clear verdict (observed 2026-12-14, run 043619).
+    if (!Array.isArray(state.identityObjects) || !state.identityObjects.length) {
+        await log("KAIHEN: retained state lacks identityObjects — this part 1 " +
+                        "predates the identity handoff fix; rebuild dist/core.js and resend");
         return false;
     }
 

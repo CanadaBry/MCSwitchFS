@@ -855,7 +855,20 @@ export async function runPromotionAndUserStorageProbe(input) {
                 dataEntryOffset: retainedEndpoint.dataEntryOffset,
                 scratchOffset: retainedEndpoint.scratchOffset
             },
-            domainLayout: verifiedIdentityTargets.domainLayout
+            domainLayout: verifiedIdentityTargets.domainLayout,
+            /* kaiHEN handoff (bedrop-fs): the identity fields captured during
+               promotion. The chain's copyLoaderRoot verifies its fresh
+               inspection-slot root against the pre-promotion root PID — the
+               fork's kt() contract expects identityObjects on the host state
+               (globalThis.fsKaihen); the bridge passes them through. Same
+               mapping as the onElevated handoff below. */
+            identityObjects: verifiedIdentityTargets.fields.map(function(field) {
+                return {name: field.name, object: field.object,
+                    objectSize: field.objectSize, pidOffset: field.pidOffset,
+                    pid: field.before,
+                    originalBytes: field.beforeBytes.slice(),
+                    promotedBytes: field.expectedPromotedBytes.slice()};
+            })
         };
         /* Public handoff: this verified elevated session is what follow-up payloads get. */
         globalThis.fspSrv = domainSession;

@@ -32,11 +32,19 @@ const CHECK_NAMES = ["main", "main.npdm", "rtld", "sdk",
 
 export async function prepareDonor(context, files) {
     // files: {main: bytes, "main.npdm": bytes}
-    const mount = openMount("save");
-    check(mount && mount.handle, "could not clone the game's mounted save");
+    // BedROP/Minecraft port: MC's writable user content lives under the
+    // "user0" mount (core/steps/setup.mjs uses the same name, live-verified
+    // by the foundation probe; BedROP's world installer reads/writes
+    // "user0:/" and commits "user0"). The fork's Civ 7 name "save" does not
+    // exist on MC. Overridable via globalThis.__CIVSWITCHFS_MOUNT__ to
+    // preserve both formats, exactly like setup.mjs.
+    const mountName = globalThis.__CIVSWITCHFS_MOUNT__ || "user0";
+    const mount = openMount(mountName);
+    check(mount && mount.handle,
+          "could not clone the game's mounted save (mount '" + mountName + "')");
     const handle = mount.handle;
     track(context, handle, "donor-save");
-    const donor = {handle, mount: "save", files: [], checkedAbsent: []};
+    const donor = {handle, mount: mountName, files: [], checkedAbsent: []};
 
     // Preflight every name.
     for (const name of CHECK_NAMES) {
@@ -213,7 +221,8 @@ export async function cleanupDonor(context) {
 
     check(!context.worker || context.worker.joined,
           "donor settle requires the completed launch and an idle worker");
-    const mount = runtime.openMount(donor.mount || "save");
+    const mount = runtime.openMount(donor.mount ||
+        (globalThis.__CIVSWITCHFS_MOUNT__ || "user0"));
     check(mount && mount.handle,
           "could not clone the mounted save to verify the donor");
     const handle = mount.handle;

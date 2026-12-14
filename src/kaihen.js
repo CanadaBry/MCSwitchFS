@@ -840,7 +840,11 @@ export async function run() {
                 }
                 runtime.ipcStorageWrite(context.candidateHandle, 0n, retireBuf, 16);
 
-                const saveMount = runtime.openMount("save");
+                // BedROP/Minecraft port: the MC save mount is "user0" (the
+                // fork's Civ 7 "save" does not exist on MC); overridable via
+                // globalThis.__CIVSWITCHFS_MOUNT__, same as donor.mjs and
+                // core/steps/setup.mjs.
+                const saveMount = runtime.openMount(globalThis.__CIVSWITCHFS_MOUNT__ || "user0");
 
                 if (saveMount && saveMount.handle) {
                     const pkt = runtime.allocPage(0x2000);
