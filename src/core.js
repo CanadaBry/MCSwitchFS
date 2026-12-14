@@ -79,6 +79,7 @@ import {
     installRunInputControls,
     installLoaderLogPatch
 } from "./core/visuals.mjs";
+import {runKaihenBridge} from "./kaihen-bridge.mjs";
 
 const {
     TICK_CALIBRATION_KEEP_WITHIN,
@@ -257,6 +258,25 @@ export async function run() {
         }
 
         await runAttemptLoop({defaultTimingConfig, runControl, runTotals});
+
+        /*
+         * Phase 4: with KAIHEN_ENABLED armed and a retained promotion, hand
+         * off to the kaiHEN bridge — it loads the chain bundle from the SD
+         * card through the promoted session and evals it in this same run.
+         * The bridge is post-verdict: a skipped or failed handoff leaves the
+         * promotion result and cleanup untouched. The chain's launch stages
+         * consume the boot; its own ledger guards against a second attempt.
+         */
+        if (defaultTimingConfig.KAIHEN_ENABLED) {
+            try {
+                await runKaihenBridge(defaultTimingConfig);
+            } catch (error) {
+                await log("KAIHEN bridge failed: " +
+                    String(error?.message || error));
+                await log("If the chain had begun its launch stages the boot " +
+                                        "state is unknown — hard power-off (hold Power for " + "15 seconds) before any retry.");
+            }
+        }
     } catch (error) {
         await log("Unexpected error. Checking cleanup status.");
         await verboseLog("Workflow error: " + String(error?.message || error));

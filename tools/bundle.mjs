@@ -21,7 +21,12 @@ export const MAX_PAYLOAD_BYTES = 500_000;
 // Loader globals that are always available to an injected payload.
 export const CORE_GLOBALS = [
     "log", "read8", "read32", "read64",
-    "write8", "write32", "write64", "call_rop"
+    "write8", "write32", "write64", "call_rop",
+    // Ambient BedROP loader-scope bindings (hbui/main.js): the heap allocator
+    // pair, the module bases, and the sleep helper. The kaiHEN chain's state
+    // and bootstrap stages destructure these from the core API; they resolve
+    // through the direct-eval scope chain of the sent payload.
+    "malloc", "free", "sdk_base", "main_base", "sleep"
 ];
 
 /*

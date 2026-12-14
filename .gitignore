@@ -3,6 +3,9 @@ node_modules/
 dist/
 npm-debug.log*
 
+# Build output (part-2 chain bundle staging source)
+.build/
+
 # Generated compression output
 *.hex
 

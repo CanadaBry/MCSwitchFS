@@ -942,6 +942,53 @@ export function createFspIdentityConfig({shot = null, attempt = 1, pathSparePhas
      */
     var ELEVATED_FS_WRITE_PROOF = true;
     /*
+     * Phase 4 kaiHEN bridge kill-switch. When armed and a run ends with a
+     * retained promotion (globalThis.fsMemory + fspSrv), the run loads the
+     * kaiHEN chain bundle from KAIHEN_PART2_PATH on the SD card through the
+     * promoted session and direct-evals it in the same payload run (the
+     * fork's chain-sd split-persist model). The chain itself carries its own
+     * one-launch-per-boot ledger.
+     *
+     * ARMED for the MC-adapted chain re-validation send (2026-12-14): the
+     * chain sources now carry Minecraft offsets (bedrop-fs mc-offsets.json
+     * "kaihen", derived offline; verify-chain-adaptation 111/0). With
+     * KAIHEN_STOP_AFTER="pm" the chain halts after the pm stage — the
+     * endpoint/layout/sdk-stubs/notifier/pm stages run, nothing loader-
+     * touching runs, and the boot is not consumed. Flip back to false for
+     * plain promotion bench runs.
+     */
+    var KAIHEN_ENABLED = true;
+    /*
+     * SD-card path of the part-2 kaiHEN bundle (tools/build-kaihen.mjs
+     * output, staged manually). The bridge reads at most 512 KB from it.
+     */
+    var KAIHEN_PART2_PATH = "/kaihen/payload.js";
+    /*
+     * Diagnostic stop stage for the chain (bedrop-fs addition; the fork has
+     * no equivalent). The chain halts cleanly after the named stage:
+     *   "pm"         — V1 layout validation (safe default: the chain can
+     *                  never accidentally reach the launch stages)
+     *   "gate-test"  — V3 pre-launch chain validation
+     *   ""           — full chain through bootstrap/launch (V4 ONLY: the
+     *                  launch stage consumes the boot; requires explicit
+     *                  user confirmation before the send)
+     */
+    var KAIHEN_STOP_AFTER = "pm";
+    /*
+     * SDK diagnostic mode (bedrop-fs addition). When true the bridge does NOT
+     * load or eval the chain; instead it dumps the actual bytes at every
+     * sdk_base+ offset the chain verifies/calls, against this host's SDK.
+     * It was armed to re-derive the MC SDK layout after V1 showed the fork's
+     * (Civ 7) offsets differ on Minecraft; that derivation is complete
+     * (mc-offsets.json "kaihen", offline verifier 79/0) and the chain sources
+     * are MC-adapted, so this is FALSE for the re-validation send — the
+     * chain's own verifySdkCode/verifyNativeStubs checks are the live gate.
+     * The diag table in kaihen-bridge.mjs mirrors the adapted offsets and can
+     * be re-armed here if the chain ever diverges again. Reads local memory
+     * only — no SD card, no chain, no boot risk.
+     */
+    var KAIHEN_DIAG_SDK = false;
+    /*
      * Attempts a diagnostic run may spend. Six was a repeatability sample; a calibration run
      * needs one attempt per aim, and the reachable space needs fifteen to be covered. The
      * fresh-carve bench spent six: one neutral control, then five held arms.
@@ -1681,6 +1728,10 @@ export function createFspIdentityConfig({shot = null, attempt = 1, pathSparePhas
         BENCH_STOP_AFTER,
         ELEVATED_FS_PROOF,
         ELEVATED_FS_WRITE_PROOF,
+        KAIHEN_ENABLED,
+        KAIHEN_PART2_PATH,
+        KAIHEN_STOP_AFTER,
+        KAIHEN_DIAG_SDK,
         DRAIN_MODE,
         DRAIN_MAX_OPENS,
         DRAIN_OPENS_SCHEDULE,

@@ -28,3 +28,25 @@ function getMountHandle(name) {
     const handle  = Number(read32(slots)) >>> 0;
     return { handle, objId };
 }
+
+/*
+ * Clone a mount into an owned handle. The kaiHEN chain's retire block and
+ * donor/save access go through this (openMount("save")); upstream dropped it
+ * as dead code because their tree has no callers. Ported from the
+ * CivSwitchFS-kaiHEN fork's core for the Phase 4 chain build.
+ */
+function openMount(name) {
+    const mount = getMountHandle(name);
+
+    if (!mount) {
+        return null;
+    }
+
+    const handle = cloneObject(mount.handle, mount.objId);
+
+    if (!handle) {
+        return null;
+    }
+
+    return { handle, objId: mount.objId, borrowed: mount.handle };
+}

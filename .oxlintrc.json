@@ -139,6 +139,7 @@
         "isInvalidStorageWriteRange": "writable",
         "log": "writable",
         "logRelaySockaddrBytes": "writable",
+        "main_base": "writable",
         "malloc": "writable",
         "normalizedPath": "writable",
         "openContentStorage": "writable",
@@ -146,6 +147,7 @@
         "openDomainSession": "writable",
         "openFspSession": "writable",
         "openLogRelay": "writable",
+        "openMount": "writable",
         "openReservationGroup": "writable",
         "parseLogRelayHost": "writable",
         "pinWorkerToCore": "writable",
@@ -159,6 +161,7 @@
         "readAllocationCounters": "writable",
         "readDomainObjects": "writable",
         "readFrameResult": "writable",
+        "read_bytes": "writable",
         "removeScratchTree": "writable",
         "resetStorageReadProtocol": "writable",
         "resetWaveState": "writable",
@@ -167,6 +170,7 @@
         "sendDomainCmd": "writable",
         "sendIPC": "writable",
         "sendLogRelay": "writable",
+        "sleep": "writable",
         "startRawWorker": "writable",
         "ticksToUs": "writable",
         "waitMs": "writable",
@@ -183,6 +187,7 @@
     },
     "ignorePatterns": [
         ".audit/**",
+        ".build/**",
         "dist/**",
         "llm/**",
         "logs/**",
@@ -205,6 +210,17 @@
                 "src/core/**/*.js"
             ],
             "rules": {
+                "no-unused-vars": "off"
+            }
+        },
+        {
+            "files": [
+                "src/kaihen.js",
+                "src/kaihen/**/*.mjs",
+                "src/kaihen-bridge.mjs"
+            ],
+            "rules": {
+                "no-eval": "off",
                 "no-unused-vars": "off"
             }
         }

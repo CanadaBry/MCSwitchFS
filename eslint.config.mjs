@@ -33,7 +33,7 @@ const firstArgumentInline = {
 
 export default [
     {
-        ignores: ["**/.*", "dist/**", "llm/**", "logs/**", "persist/**", "test-payloads/**"]
+        ignores: ["**/.*", ".build/**", "dist/**", "llm/**", "logs/**", "persist/**", "test-payloads/**"]
     },
     {
         files: ["{src,tools,examples}/**/*.{js,mjs}", "eslint.config.mjs"],
