@@ -1,7 +1,7 @@
 # How the exploit works
 
 From path normalization bug to PID 1, one wave at a time. All values are
-for firmware 23.0.1, Civ VII 1.0.0, and the production wave (11 workers).
+for firmware 23.0.1, Civ VII 1.0.0, and the production shot (10 workers).
 
 ---
 
@@ -23,44 +23,137 @@ PIDs to `1`.
 
 ### Overview
 
-The payload runs five phases. Each depends on the previous one.
+The payload runs six phases. Each depends on the previous one.
 
 ```
-  ┌───────────────┐  ┌──────────────────┐  ┌──────────────────┐
-  │   1. PREPARE  │  │   2. CACHE ALIAS │  │   3. DISCOVERY   │
-  │               │  │                  │  │                  │
-  │  sessions     │  │  7 copy waves    │  │  find root,      │
-  │  scratch tree ├─►│  18 bytes into   ├─►│  NCA, and save   │
-  │  pin wave     │  │  descriptor      │  │  backend in      │
-  │  candidate    │  │  array           │  │  the heap view   │
-  │  storage      │  │                  │  │                  │
-  └───────────────┘  └──────────────────┘  └────────┬─────────┘
+  ┌───────────────┐  ┌─────────────────┐  ┌──────────────────┐
+  │  0. REGIME    │  │  1. PREPARE     │  │  2. CACHE ALIAS  │
+  │               │  │                 │  │                  │
+  │  read the     │  │  sessions, pin  │  │  7 copy waves    │
+  │  buffer level ├─►│  wave,          ├─►│  18 bytes into   │
+  │  drain to the │  │  candidate      │  │  the descriptor  │
+  │  shot band    │  │  (game frozen)  │  │  array (frozen)  │
+  └───────────────┘  └─────────────────┘  └────────┬─────────┘
                                                     │
-                     ┌──────────────────┐  ┌────────▼─────────┐
-                     │   5. PROMOTE     │  │   4. ENDPOINT    │
-                     │                  │  │                  │
-                     │  write PID = 1   │  │  build retained  │
-                     │  in all three  ◄─┼──┤  read/write to   │
-                     │  verify User     │  │  any heap addr   │
-                     │  expose fspSrv   │  │                  │
-                     └──────────────────┘  └──────────────────┘
+                                            the game resumes
+                                                    │
+  ┌───────────────┐  ┌─────────────────┐  ┌─────────▼────────┐
+  │  5. PROMOTE    │  │  4. ENDPOINT    │  │  3. DISCOVERY    │
+  │               │  │                 │  │                  │
+  │  write PID 1  │  │  retained       │  │  find root, NCA, │
+  │  in all three │◄─┤  read/write to  │◄─┤  and save backend │
+  │  verify User  │  │  any heap addr  │  │  in the heap view │
+  │  expose fspSrv│  │                 │  │                  │
+  └───────────────┘  └─────────────────┘  └──────────────────┘
 ```
 
-1. **Prepare**: open sessions, create the scratch tree, qualify the cache pin
-   in a wave, then open the candidate storage. The pin holds pages open below
-   the candidate's cache array for every later wave.
-2. **Cache alias**: run 7 copy waves to overwrite one descriptor-array entry
+1. **Regime**: read the buffer-manager level (heap counter 3). A fresh boot
+   already sits in the shot band and the gate is a logged no-op; a state
+   above the band is drained down before any attempt exists.
+2. **Prepare**: freeze the game's threads, open sessions, create the scratch
+   tree, qualify the cache pin in a wave, then open the candidate storage.
+   The pin holds pages open below the candidate's cache array for every
+   later wave.
+3. **Cache alias**: run 7 copy waves to overwrite one descriptor-array entry
    with an 18-byte header. Each wave races the heap to land a path buffer at
-   the right address.
-3. **Discovery**: read 2 MiB through the alias. Release cache entries one at
+   the right address, with held class-2 pages shaping the free run.
+4. **Discovery**: read 2 MiB through the alias. Release cache entries one at
    a time and diff the view to find pointer candidates. Walk the heap to
-   locate the root filesystem object and its NCA and save backends.
-4. **Endpoint**: build a retained read/write path through two cache entries.
+   locate the root filesystem object and its NCA and save backends. The
+   game's threads resume before this phase.
+5. **Endpoint**: build a retained read/write path through two cache entries.
    One entry holds the descriptor (the pointer), the other carries the data.
    Retarget the pointer to reach any address in `fsp-srv` memory.
-5. **Promote**: write PID `1` into all three objects, verify every byte, test
+6. **Promote**: write PID `1` into all three objects, verify every byte, test
    with `OpenContentStorageFileSystem(User)`, list `/`, then expose the
-   session as `globalThis.fspSrv`.
+   session as `globalThis.fspSrv` and the retained memory endpoint as
+   `globalThis.fsMemory`.
+
+---
+
+### The regime gate
+
+One number decides whether the calibrated aim can work: the buffer-manager
+level, heap counter 3. Winning runs started with that counter between
+`0x4000` and `0x4c000`. The canonical fresh boot reads `0x40000`; the
+attempt's own setup consumes `0x1c000` to `0x3c000` of it, and the alias
+reads back `0x4000`. No state above `0x58000` has ever hit. A console in
+sleep for hours measured `0xa0000`, and the aim was never calibrated for
+that heap.
+
+So the first phase of every run reads the level and pulls it down when it
+sits above the band, before any attempt exists.
+
+```
+  read counter 3
+      │
+      ├─ level ≤ 0x40000 ──► attempts run unaided (a fresh boot)
+      │
+      └─ above the band
+           purge /NS2_REGIME ── recover files a crashed run left parked
+           read-fill the game's content storage (≤ 96 MiB)
+           settle: poll the level until it stops moving
+           write-park battery: ≤ 8 cycles of one 7 MiB file, committed
+           reached the band, or cap exhausted: the attempts run anyway
+```
+
+- **Purge first.** A run that died before its teardown leaves its drain
+  files parked on the save. The gate deletes `/NS2_REGIME` and commits
+  before reading the level, so the leftovers do not pile up.
+- **Read-fill.** Reading the game's own content storage parks the read
+  bytes in the region the counter measures. The budget is the storage's
+  ~4.7 GiB, not the save's ~44 MiB: blocks of `0x28000`, the level polled
+  every 4 MiB, at most 96 MiB. The parking is soft. The cache is evictable,
+  and the game's traffic bounces the level back up.
+- **Settle.** The gate polls the level once a second until it stays still
+  for three reads in a row. The bounce lands here, before anything trusts
+  the read-fill.
+- **Write-park battery.** Each cycle creates one file, writes 7 MiB dirty,
+  and commits. Nothing is deleted: a delete returns the blocks just in time
+  to serve the next cycle's create, and the drain stalls after one cycle.
+  Left in place, each file parks its pages for good, and the level only
+  goes down. The committed files hold through the attempts.
+- **Bounds.** The target is the canonical `0x40000`, not just any level in
+  the winning family. A run drained only to `0x50000` ate its share on the
+  way in, read eight pages above the hit band at the alias, and missed six
+  for six. The battery stops at 8 cycles, and the save keeps a 16 MiB
+  free-space guard; the attempts need 12 MiB for their temporary save
+  data. A gate that never reaches the band still lets the attempts run,
+  because a grown pool can hit above it. The verdict goes to the log, not
+  a refusal.
+- **Teardown.** The run returns the parked files to the save and commits
+  the deletion.
+
+On a fresh boot the level already sits in the band, the gate logs
+`The heap window already sits in the shot band`, and the run is
+byte-identical to a build without a gate.
+
+---
+
+### The freeze
+
+From arrival to the end of the copy waves, the payload suspends the game's
+threads: fourteen of sixteen pause, one busy worker refuses, and the
+payload's own thread keeps running. The game allocates and frees all the
+time, and the aim was calibrated on one heap arrangement. Freezing holds
+that arrangement still while the aim is at work. Frozen at arrival, 13 of
+52 attempts aliased over eleven boots. Unfrozen, 2 of 18 did.
+
+```
+  arrival ──► freeze ──► pin, candidate, copy waves ──► thaw ──► discovery
+              14 threads down                       the game runs again
+```
+
+The freeze lands before any grooming runs, so the pin, the candidate and the
+copy waves all see one frozen heap. The thaw runs as soon as the copy waves
+return. Discovery and promotion then run on the live game, the way both
+known promotions did, and every exit path thaws before it ends.
+
+Two failures are known. Once, applied during a post-drain allocation
+storm, the freeze hung the console: a send waited on a lock held by a
+paused thread. And a payload that dies inside the frozen window leaves the
+threads suspended. The game will not respond; close it from the HOME menu
+or hard reboot. [BRICK_RISKS.md](BRICK_RISKS.md) covers the exit.
 
 ---
 
@@ -121,8 +214,8 @@ The first 4 bytes (`/..\`) trigger the bug. The filler covers the aim, the
 distance from the copy buffer to the descriptor array. The 18 bytes at that
 distance are the alias header that rewrites the cache entry, and the NUL
 right behind them ends the copy, so the padding behind it never reaches
-the heap. The path is padded to whole `0x800` pieces so every wave of a
-rung sends the same messages.
+the heap. The path is padded to whole `0x800` pieces so every wave sends
+the same messages.
 
 ---
 
@@ -167,12 +260,28 @@ The aim is derived, not guessed:
 
 `runPages` is the size of the free run below the array; `carvedPages` and
 `chunkIndex` count what the guards' dose has taken from it. The production
-dose is four guards, eight `0x330` chunks: one page plus three chunks.
-The run size is not known in advance, so the exploit fires the **aim
-ladder**: one rung per possible run size, `0x670`, `0x1670`, `0x2670`. A
-rung whose readback says the write stopped below the array climbs one rung
-after two confirmed shorts; a rung that hits stays. The tested console's
-run is three pages, so production aliases land at `0x1670`.
+dose is four guards, eight `0x330` chunks: one page plus three chunks. For
+the two-page run the formula gives `(2 - 1) * 0x1000 - 3 * 0x330 = 0x670`,
+and `0x670` is the only aim production fires.
+
+The run size is not known in advance and no client counter reads it, so the
+**burst sweep** searches for it. Each attempt holds `B` class-2 pages out of
+the run, 128 cmd-400 objects per page, and fights with the same aim. The
+schedule is one attempt per entry of `[0, 1, 2, 3, 4, 5]`:
+
+```
+  B = 0    Z = 2   the plain shot: nothing held, nothing charged
+  B = 1    Z = 3   one page held, the dominant boot on this build
+  B = 2..5         one more page per entry, six attempts in total
+```
+
+A hit lands when the held pages leave exactly a two-page run: `B = Z - 2`.
+A page is charged only after a full short proves the run is one page bigger
+than the entry assumed. The miss earns the page; nothing is guessed. The
+loop never charges a page after a hit: the entry one past it, `B = Z - 1`,
+writes above the array, where neither the readback nor the canary can see
+it. Six full shorts prove a run of at least eight pages, past the attempt
+budget, and the run stops.
 
 ---
 
@@ -251,12 +360,18 @@ bytes. A bad group is closed and retried with a fresh domain session. One
 measured detail keeps the model honest: the 59 objects are served from
 free `0xD0` chunks that already exist, so the release mostly returns
 chunks to the class free lists, and the run's exact page count is not
-known in advance. That is why the aim is a ladder rather than a constant:
-the wave probes for the run size instead of assuming it.
+known in advance. That is why the aim is searched, not assumed: the burst
+sweep probes for the run size one page at a time.
 
 The reservations exist only to shape the heap. They are separate IPC
 objects the main thread creates before the wave, and one worker (W9)
 frees during it.
+
+The attempt's burst is the other main-thread lever. Each held page is 128
+cmd-400 objects, opened between the candidate and the copy waves, and
+every page held comes out of the free run below the array. The sweep
+decides how many pages an attempt holds; the reservations shape what is
+left of the run.
 
 ---
 
@@ -265,35 +380,35 @@ frees during it.
 Each IPC message carries one path piece of `0x800` bytes, and the
 normalizer bug only fires on a path assembled from several messages: a
 path that fits in one message never reaches the copy at all. The payload
-is padded to whole pieces, so every wave of a rung sends the same
-messages. At the production rung (`0x1670`), three pieces carry it:
+is padded to whole pieces, so every wave sends the same messages. At the
+production aim (`0x670`), two pieces carry it:
 
 ```
-  ┌───────────┬────────┬─────────────────┬──────────────────────────────────┐
-  │  Message  │ Worker │    Content      │  Covers path offset              │
-  ├───────────┼────────┼─────────────────┼──────────────────────────────────┤
-  │  cmd 1002 │  W2    │  piece 1        │  0x0800 .. 0x0FFF   (filler)     │
-  │  cmd 1002 │  W3    │  piece 2        │  0x1000 .. 0x17FF   (marker!)    │
-  │  cmd 7    │  W12   │  trigger head   │  0x0000 .. 0x07FF   (/..\ + fill)│
-  └───────────┴────────┴─────────────────┴──────────────────────────────────┘
+  ┌───────────┬────────┬─────────────────┬────────────────────────────────────┐
+  │  Message  │ Worker │    Content      │  Covers path offset                │
+  ├───────────┼────────┼─────────────────┼────────────────────────────────────┤
+  │  cmd 7    │  W12   │  trigger head   │  0x0000 .. 0x07FF  (/..\ + header)  │
+  │  cmd 1002 │  W2    │  piece 1        │  0x0800 .. 0x0FFF  (never copied)  │
+  └───────────┴────────┴─────────────────┴────────────────────────────────────┘
 ```
 
-The trigger (W12) carries the first piece, which starts with `/..\`. The
-piece workers deliver the rest. Only the last piece contains the alias
-header at the aim; everything before it is `0x42` filler. The lower rung
-(`0x670`) needs two pieces, the top rung (`0x2670`) five.
+The trigger (W12) carries the first piece, which starts with `/..\`. One
+piece worker (W2) delivers the second piece; the path needs more than one
+message for the bug to fire at all. At the production aim the alias header
+and its NUL both sit inside the trigger's own piece, and the piece
+worker's bytes are never copied: the normalizer stops at the NUL.
 
 ```
-  Path assembled in fsp-srv (production rung):
+  Path assembled in fsp-srv (production shot):
 
-  piece 0 (trigger)   piece 1 (W2)      piece 2 (W3)
-  ┌──────────────────┬─────────────────┬─────────────────────┐
-  │/..\BBBBBBBBBBBBB │ BBBBBBBBBBBBBBB │ BBBB██BBBBBBBBBNUL  │
-  │      0x800       │     0x800       │      0x800          │
-  └──────────────────┴─────────────────┴─────────────────────┘
-  0x0000                              0x1670 ▲
-                                      alias  │
-                                      header │
+  piece 0 (trigger)                     piece 1 (W2)
+  ┌────────────────────────────────────┬─────────────────────┐
+  │/..\BBBBBBBBBBBBBBBBBBBBBBBBBBB██NUL│ BBBBBBBBBBBBBBBBBBB │
+  │              0x800                 │       0x800         │
+  └────────────────────────────────────┴─────────────────────┘
+  0x0000                           0x670 ▲
+                                       alias │
+                                       header │
 ```
 
 ---
@@ -325,7 +440,7 @@ the sends:
   │                           ▼                                    │
   │  ┌─────────────────────────────────────────────────────────┐   │
   │  │  W1: bottleneck (IStorage::Read 64 KiB)                 │   │
-  │  │  W2-W3: path pieces (cmd 1002)                          │   │
+  │  │  W2: path piece (cmd 1002)                              │   │
   │  │  W6: canary (GetEntryType, 1440-char path)              │   │
   │  │                                                         │   │
   │  │  Dispatched first. The reassembly buffer for the full   │   │
@@ -371,8 +486,8 @@ race to win.
   ├────────┼───────────────────┼─────────────────────────────────────────────┤
   │ W0     │ commit            │ 7 MiB dirty write, blocks fsp-srv ~3 ms     │
   │ W1     │ bottleneck        │ IStorage::Read 64 KiB, temporal gate        │
-  │ W2-W3  │ path pieces       │ cmd 1002, the pieces at this rung           │
-  │ W4-W5  │ path pieces       │ extra pieces, top rung only                 │
+  │ W2-W3  │ path pieces       │ cmd 1002; only W2 runs in production        │
+  │ W4-W5  │ idle              │ not launched at the production aim          │
   │ W6     │ canary            │ GetEntryType on a 1440-char path            │
   │ W7-W8  │ guards            │ RenameFile, two 0x300 paths each            │
   │ W9     │ pin and release   │ pin probe + free the 59 reservations        │
@@ -381,8 +496,8 @@ race to win.
   └────────┴───────────────────┴─────────────────────────────────────────────┘
 ```
 
-The production rung launches 11 of the 13 slots (W4 and W5 idle); the top
-rung launches all 13.
+The production shot launches 10 of the 13 slots: W2 is the only piece
+worker, and W3 to W5 stay idle.
 
 W12 does not use a simple delay. It waits for W9's group release, then for
 the last guard's signal, then sleeps the trigger delay, which is settled
@@ -465,7 +580,7 @@ after step 1:
 The array keeps the partial header between waves: the candidate's handle
 stays open, and nothing else writes the entry between attempts.
 
-Each step gets up to 5 wave attempts. A step passes only when the wave
+Each step gets up to 3 wave attempts. A step passes only when the wave
 qualifies (worker overlap, timing, heap counters) and the path-integrity
 checks find no unexpected changes.
 
@@ -476,62 +591,79 @@ checks find no unexpected changes.
 ```
   ┌─────────────────────────────────────────────────────────────────────┐
   │                                                                     │
-  │  PIN WAVE                                                           │
+  │  REGIME GATE (once per run, before any attempt)                     │
   │  ───────────────────────────────────────────────────────────────    │
+  │  purge /NS2_REGIME  → recover files a crashed run left parked       │
+  │  read counter 3     → the buffer-manager level                      │
+  │  level ≤ 0x40000    → attempts run unaided (a fresh boot)           │
+  │  above the band:                                                    │
+  │      read-fill the game's content storage (≤ 96 MiB)                │
+  │      settle polls until the level stops moving                      │
+  │      write-park battery, ≤ 8 cycles of 7 MiB, committed             │
+  │  cap exhausted      → attempts run anyway, verdict on the log       │
+  │                                                                     │
+  ├─────────────────────────────────────────────────────────────────────┤
+  │                                                                     │
+  │  ATTEMPT LOOP (six entries in the burst schedule)                   │
+  │  ───────────────────────────────────────────────────────────────    │
+  │  freeze the game's threads                                          │
+  │                                                                     │
+  │  PIN WAVE                                                           │
   │  main thread  → create 59 reservations                              │
   │  wave fires   → W9 opens the pin, reads counters, frees the 59      │
   │  verify       → pin cost reads back (6,960 on this build);          │
   │                 the cost is learned, then locked                    │
   │  result       → pin handle saved for all future waves               │
   │                                                                     │
-  ├─────────────────────────────────────────────────────────────────────┤
-  │                                                                     │
   │  OPEN CANDIDATE                                                     │
-  │  ───────────────────────────────────────────────────────────────    │
   │  OpenContentStorage for the target content                          │
   │  the candidate's array lands above the pin's pages                  │
   │  prime slots 1-9 with reads; slot 0 keeps the offset-0 block        │
   │                                                                     │
-  ├─────────────────────────────────────────────────────────────────────┤
+  │  BURST                                                              │
+  │  main thread  → open 128 cmd-400 objects per held page              │
+  │  the schedule entry decides how many pages this attempt holds       │
   │                                                                     │
   │  COPY WAVES (x7)                                                    │
-  │  ───────────────────────────────────────────────────────────────    │
   │  for each of 7 steps:                                               │
   │      main thread  → create 59 NEW reservations                      │
   │      wave fires   → W9 frees 59 → free run below the array          │
-  │                   → W2-W3 deliver the path pieces                   │
+  │                   → W2 delivers the path piece                      │
   │                   → guards hold their 0x330 chunks (the dose)       │
   │                   → W12 trigger fires → buffer lands in the run     │
   │                   → path bytes overflow into the descriptor array   │
   │                   → normalizer copies up to the step's NUL          │
-  │      readback   → hit: rung holds, step confirmed                   │
-  │                   short: retry; two shorts climb to next rung       │
-  │                   cross: stop the run, the array may be damaged     │
-  │      if success   → next step                                       │
+  │      step passes → next step                                        │
   │                                                                     │
-  ├─────────────────────────────────────────────────────────────────────┤
+  │  THAW                                                               │
+  │  the game's threads resume; discovery and promotion run live        │
   │                                                                     │
   │  ALIAS READBACK                                                     │
-  │  ───────────────────────────────────────────────────────────────    │
   │  read 2 MiB at offset 0x1400000                                     │
   │  first bytes must match values primed at offset 0                   │
-  │  if match → alias confirmed, discovery begins                       │
+  │  hit   → alias confirmed, the burst stays held, discovery begins    │
+  │  short → the next attempt holds one more page                       │
+  │  cross or unreadable → stop the session                             │
   │                                                                     │
-  ├─────────────────────────────────────────────────────────────────────┤
+  │  DISCOVERY                                                          │
+  │  snapshot the view, release the neighbours one by one, diff         │
+  │  no candidates → one re-sweep of a fresh neighbourhood              │
+  │  candidates, but the address stage fails                            │
+  │      → replay the same configuration (≤ 2 replays)                  │
   │                                                                     │
   │  RETAINED ENDPOINT                                                  │
-  │  ───────────────────────────────────────────────────────────────    │
   │  two cache entries: control at 0, data at 0x4000                    │
   │  retarget the pointer to reach any address in fsp-srv               │
   │  stop the owner's cache loop (iteration count 10 → 0)               │
   │                                                                     │
-  ├─────────────────────────────────────────────────────────────────────┤
-  │                                                                     │
   │  PROMOTE                                                            │
-  │  ───────────────────────────────────────────────────────────────    │
   │  write PID 1 in root, NCA backend, save backend                     │
   │  verify every byte, test OpenContentStorageFileSystem(User)         │
-  │  expose the session as globalThis.fspSrv                            │
+  │  expose globalThis.fspSrv and globalThis.fsMemory                   │
+  │                                                                     │
+  │  TEARDOWN                                                           │
+  │  release the held pages, clean up, verify the state                 │
+  │  return the gate's parked files to the save                         │
   │                                                                     │
   └─────────────────────────────────────────────────────────────────────┘
 ```
@@ -544,8 +676,8 @@ checks find no unexpected changes.
   ┌──────────────────────────────────┬────────┬──────────────────────────┐
   │ Aspect                           │ Determ │ Why                      │
   ├──────────────────────────────────┼────────┼──────────────────────────┤
-  │ Aim for a measured run           │  YES   │ Page formula: run size   │
-  │                                  │        │ minus the guard dose     │
+  │ Aim                              │  YES   │ Page formula for the     │
+  │                                  │        │ two-page run and the dose│
   ├──────────────────────────────────┼────────┼──────────────────────────┤
   │ Alias header content             │  YES   │ Fixed bytes for the      │
   │                                  │        │ target cache entry       │
@@ -557,19 +689,28 @@ checks find no unexpected changes.
   │ Allocation order (pin            │  YES   │ Enforced by code         │
   │ before candidate)                │        │ sequence                 │
   ├──────────────────────────────────┼────────┼──────────────────────────┤
+  │ Burst pages held                 │  YES   │ One page per confirmed   │
+  │                                  │        │ full short, never past   │
+  │                                  │        │ a hit                    │
+  ├──────────────────────────────────┼────────┼──────────────────────────┤
   │ Run size below the array         │   NO   │ Drifts between attempts; │
-  │                                  │        │ the ladder probes for it │
+  │                                  │        │ the sweep probes for it  │
   ├──────────────────────────────────┼────────┼──────────────────────────┤
   │ Path buffer landing in the run   │   NO   │ Depends on heap state    │
   │                                  │        │ during the race          │
   ├──────────────────────────────────┼────────┼──────────────────────────┤
   │ Run integrity (no intruder)      │   NO   │ Another process could    │
   │                                  │        │ allocate in the run      │
+  ├──────────────────────────────────┼────────┼──────────────────────────┤
+  │ Buffer-manager level at arrival  │   NO   │ Drifts with the session  │
+  │                                  │        │ history; the gate drains │
+  │                                  │        │ it before the attempts   │
   └──────────────────────────────────┴────────┴──────────────────────────┘
 ```
 
-The ~75% success rate per wave reflects the probabilistic factors. The
-deterministic parts never fail.
+Frozen at arrival, the shot aliased on 13 of 52 attempts across eleven
+boots, against 2 of 18 unfrozen. Those numbers carry the probabilistic
+rows. The deterministic parts never fail.
 
 ---
 
@@ -597,6 +738,18 @@ live object metadata (could crash `fsp-srv` later). The risk accumulates
 with retries. [BRICK_RISKS.md](BRICK_RISKS.md) lists the failure states and
 when to hard reboot.
 
+The readback after the copy waves returns one of four verdicts. `hit` is
+the alias: the entry holds. `short` is the only verdict the plan climbs
+from. No primed descriptor moved, so the write stopped below the array: the
+run is at least one page bigger than the entry assumed, and the next
+attempt holds one more page. `cross` wrote filler into the array and ends
+the session. `unreadable` cannot tell, so it ends the session too.
+
+A hit whose address stage finds no plan is replayed: the next attempt
+rebuilds the same configuration, up to two replays. The alias is the proof
+the shot was good, and the miss came after it. Moving on would spend the
+boot on a geometry that has not hit.
+
 The exploit detects damage with post-wave checks:
 
 ```
@@ -611,7 +764,7 @@ The exploit detects damage with post-wave checks:
 ```
 
 A canary that changed its answer means the wave landed deeper than the aim:
-the run stops instead of climbing the ladder.
+the run stops instead of charging the next page.
 
 W12 also has abort guards. Before sending the trigger, it checks whether W1
 already finished and whether the completion flags are set. If the race is
@@ -667,6 +820,12 @@ through the alias.
 Each close frees one storage's cache data. The 16 KiB blocks that change
 point to that storage's cache entries or owner. The exploit repeats this for
 each of the 8 storages to collect multiple candidates.
+
+When the first sweep finds no candidates, one re-sweep opens a fresh
+neighbourhood and releases it too. Only the payload's own IPC moves
+`fsp-srv`'s heap between the two sweeps, so the second batch mostly lands
+outside the window again. The log line says whether it did; no counter
+can.
 
 #### Qualifying addresses
 
@@ -816,3 +975,11 @@ permissions. The exploit tests the promoted identity with two checks:
 Both checks pass: the exploit assigns the domain session to
 **`globalThis.fspSrv`**. The temporary User handle closes. The promoted
 session stays open for follow-up payloads.
+
+The exploit also publishes **`globalThis.fsMemory`**: the retained endpoint
+(candidate handle, storage size, array and owner addresses, descriptor offsets)
+and the verified domain layout. A follow-up payload passes it to `openFsMemory()`
+from `src/core/helpers/fs-memory.mjs`, which checks it against live FS-server
+state before arming it; `readFsMemory(address, length)` then reads a bounded
+window of FS-server memory and `releaseFsMemory()` parks the descriptor. See
+[examples/fs-memory-read.mjs](examples/fs-memory-read.mjs).

@@ -29,7 +29,6 @@
 
 import assert from "node:assert/strict";
 import {
-    classifyShot,
     HEADER_BYTES,
     isShotSafeAcrossRuns,
     planSafeShots
@@ -126,13 +125,9 @@ assert.equal(WRITE_EXTENT, 0x352, "the floor aim writes 0x352 bytes");
 
 for (const distance of distances) {
     if (distance === FLOOR_AIM) {
-        assert.equal(classifyShot({distance: distance, aim: FLOOR_AIM}), "hit",
-                     "0x340 on a 0x340 distance is the hit");
         continue;
     }
 
-    assert.equal(classifyShot({distance: distance, aim: FLOOR_AIM}), "short",
-                 "every other distance is a short miss");
     assert.ok(WRITE_EXTENT <= distance,
               "the write ends " + (distance - WRITE_EXTENT).toString(16) + " bytes under the array");
 }
@@ -257,9 +252,10 @@ for (let runPages = 1; runPages <= 4; runPages++) {
                           " is under the floor: 0x" + shot.distance.toString(16));
             }
 
-            assert.notEqual(classifyShot({distance: shot.distance, aim: FLOOR_AIM}), "cross",
-                            "run " + runPages + " free " + freeChunks + " dose " + total +
-                            " crossed the array");
+            assert.ok(shot.distance <= 0 || shot.distance === FLOOR_AIM ||
+                      shot.distance >= FLOOR_AIM + HEADER_BYTES,
+                      "run " + runPages + " free " + freeChunks + " dose " + total +
+                      " crossed the array");
 
             if (shot.distance === FLOOR_AIM) {
                 hits.push(total);
@@ -347,8 +343,8 @@ for (let freeChunks = 0; freeChunks <= 7; freeChunks++) {
         const buffer = triggerBuffer(state.classHeap);
         const distance = target.address - buffer.address;
 
-        assert.notEqual(classifyShot({distance: distance, aim: FLOOR_AIM}), "cross",
-                        "aux " + auxCount + " free " + freeChunks + " crossed the array");
+        assert.ok(distance <= 0 || distance === FLOOR_AIM || distance >= FLOOR_AIM + HEADER_BYTES,
+                  "aux " + auxCount + " free " + freeChunks + " crossed the array");
 
         if (distance === FLOOR_AIM) {
             hits.push(auxCount);
@@ -432,8 +428,8 @@ for (let runPages = 3; runPages <= 6; runPages++) {
                       "page eater run " + runPages + " dose " + total + " is under the floor");
         }
 
-        assert.notEqual(classifyShot({distance: distance, aim: FLOOR_AIM}), "cross",
-                        "page eater run " + runPages + " dose " + total + " crossed the array");
+        assert.ok(distance <= 0 || distance === FLOOR_AIM || distance >= FLOOR_AIM + HEADER_BYTES,
+                  "page eater run " + runPages + " dose " + total + " crossed the array");
 
         if (distance === FLOOR_AIM) {
             hits.push(total);
@@ -533,8 +529,8 @@ for (let runPages = 4; runPages <= 6; runPages++) {
         const buffer = triggerBuffer(state.classHeap);
         const distance = state.array.address - buffer.address;
 
-        assert.notEqual(classifyShot({distance: distance, aim: FLOOR_AIM}), "cross",
-                        "cost model run " + runPages + " dose " + total + " crossed the array");
+        assert.ok(distance <= 0 || distance === FLOOR_AIM || distance >= FLOOR_AIM + HEADER_BYTES,
+                  "cost model run " + runPages + " dose " + total + " crossed the array");
 
         if (distance === FLOOR_AIM) {
             hits.push(total);
@@ -591,10 +587,11 @@ function processShot({runPages, freeChunks}) {
                 const buffer = triggerBuffer(state.classHeap);
                 const distance = target.address - buffer.address;
 
-                assert.notEqual(classifyShot({distance: distance, aim: FLOOR_AIM}), "cross",
-                                "process run " + runPages + " free " + freeChunks +
-                                " aux " + auxCount + " armed " + armed + " dose " + total +
-                                " crossed the array");
+                assert.ok(distance <= 0 || distance === FLOOR_AIM ||
+                          distance >= FLOOR_AIM + HEADER_BYTES,
+                          "process run " + runPages + " free " + freeChunks +
+                          " aux " + auxCount + " armed " + armed + " dose " + total +
+                          " crossed the array");
 
                 if (distance === FLOOR_AIM) {
                     return {auxCount: auxCount, armed: armed, total: total};
@@ -650,9 +647,10 @@ for (let runPages = 1; runPages <= 4; runPages++) {
             const buffer = triggerBuffer(replay.classHeap);
             const distance = replay.array.address - buffer.address;
 
-            assert.notEqual(classifyShot({distance: distance, aim: FLOOR_AIM}), "cross",
-                            "head-slab run " + runPages + " free " + freeChunks +
-                            " dose " + hold + " crossed");
+            assert.ok(distance <= 0 || distance === FLOOR_AIM ||
+                      distance >= FLOOR_AIM + HEADER_BYTES,
+                      "head-slab run " + runPages + " free " + freeChunks +
+                      " dose " + hold + " crossed");
 
             if (distance === FLOOR_AIM) {
                 hits.push(hold);
@@ -724,14 +722,14 @@ assert.deepEqual(floorGate.crossed, [2], "because the dose over-carves the two-p
 const overCarved = shoot({runPages: 2, total: 14});
 
 assert.ok(overCarved.distance < 0, "the over-carve puts the buffer above the array");
-assert.equal(classifyShot({distance: overCarved.distance, aim: FLOOR_AIM}), "away",
-             "so the floor aim is a safe miss on the two-page run, not a cross");
+assert.ok(overCarved.distance <= 0,
+          "so the floor aim is a safe miss on the two-page run, not a cross");
 
 const nonFloor = shoot({runPages: 2, total: 6});
 
 assert.equal(nonFloor.distance, 0xCD0, "the three-guard dose lands at 0xCD0 on a two-page run");
-assert.equal(classifyShot({distance: nonFloor.distance, aim: 0x1CD0}), "cross",
-             "the non-floor aim the gate refuses really crosses");
+assert.ok(nonFloor.distance > 0 && nonFloor.distance < 0x1CD0,
+          "the non-floor aim the gate refuses really crosses");
 
 const plan = planSafeShots({maxGuards: 7});
 
@@ -762,8 +760,9 @@ assert.equal(correctedShotGate({aim: 0x1CD0, guardChunks: 6, targetRunPages: 2})
 for (let total = 0; total <= MAX_DOSE; total++) {
     const shot = shoot({runPages: 3, total: total, extra: 1});
 
-    assert.notEqual(classifyShot({distance: shot.distance, aim: FLOOR_AIM}), "cross",
-                    "a stolen chunk at dose " + total + " crossed the array");
+    assert.ok(shot.distance <= 0 || shot.distance === FLOOR_AIM ||
+              shot.distance >= FLOOR_AIM + HEADER_BYTES,
+              "a stolen chunk at dose " + total + " crossed the array");
     assert.equal(writeOverlapsHeader(shot.distance, FLOOR_AIM), shot.distance === FLOOR_AIM,
                  "a stolen chunk at dose " + total + " misreads the alias");
 }
@@ -780,8 +779,8 @@ for (let total = 0; total <= MAX_DOSE; total++) {
     const buffer = triggerBuffer(state.classHeap);
     const distance = state.array.address - buffer.address;
 
-    assert.notEqual(classifyShot({distance: distance, aim: FLOOR_AIM}), "cross",
-                    "a stolen page at dose " + total + " crossed the array");
+    assert.ok(distance <= 0 || distance === FLOOR_AIM || distance >= FLOOR_AIM + HEADER_BYTES,
+              "a stolen page at dose " + total + " crossed the array");
     assert.equal(writeOverlapsHeader(distance, FLOOR_AIM), distance === FLOOR_AIM,
                  "a stolen page at dose " + total + " misreads the alias");
 }
@@ -795,8 +794,9 @@ for (let arrayChunk = 1; arrayChunk <= 7; arrayChunk++) {
     for (let total = 0; total <= MAX_DOSE; total++) {
         const shot = shoot({runPages: 3, arrayChunk: arrayChunk, total: total});
 
-        assert.notEqual(classifyShot({distance: shot.distance, aim: FLOOR_AIM}), "cross",
-                        "array chunk " + arrayChunk + " dose " + total + " crossed");
+        assert.ok(shot.distance <= 0 || shot.distance === FLOOR_AIM ||
+                  shot.distance >= FLOOR_AIM + HEADER_BYTES,
+                  "array chunk " + arrayChunk + " dose " + total + " crossed");
         assert.equal(writeOverlapsHeader(shot.distance, FLOOR_AIM), shot.distance === FLOOR_AIM,
                      "array chunk " + arrayChunk + " dose " + total + " misreads the alias");
     }
@@ -806,8 +806,8 @@ const chunked = shoot({runPages: 3, arrayChunk: 1, total: 14});
 
 assert.equal(chunked.distance, FLOOR_AIM + ARRAY_STRIDE,
              "chunk one puts the array a whole array chunk farther");
-assert.equal(classifyShot({distance: chunked.distance, aim: FLOOR_AIM}), "short",
-             "so the floor aim is a short miss, not a hit");
+assert.ok(chunked.distance >= FLOOR_AIM + HEADER_BYTES,
+          "so the floor aim is a short miss, not a hit");
 assert.equal(writeOverlapsHeader(chunked.distance, FLOOR_AIM), false,
              "and the readback stays original on that short miss");
 

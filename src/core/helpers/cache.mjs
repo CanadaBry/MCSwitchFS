@@ -1,7 +1,7 @@
 import coreRuntime, {waitMs} from "../runtime.mjs";
 import {readHexBytes} from "./util.mjs";
 import {openReservationGroupCycle} from "./group-trace.mjs";
-import {log, verboseLog} from "../logger.mjs";
+import {isVerboseLogging, log, verboseLog} from "../logger.mjs";
 import {
     analyzeWave,
     configurePayload,
@@ -229,32 +229,39 @@ export async function installAddressHeader(input) {
         }
 
         if (stoppedByUser) {
-            await verboseLog(stageName + " stopped during step " +
-                (stepIdx + 1) + "/" + steps.length + " after " +
-                addrAttempts + " waves.");
+            if (isVerboseLogging()) {
+                await verboseLog(stageName + " stopped during step " +
+                    (stepIdx + 1) + "/" + steps.length + " after " +
+                    addrAttempts + " waves.");
+            }
+
             return copyResult(false);
         }
 
         if (confirmed) {
-            await verboseLog(stageName + " step " +
-                (stepIdx + 1) + "/" + steps.length + " accepted after " +
-                addrAttempts + " waves" +
-                (acceptedResult?.margin != null
-                    ? " · margin=" + acceptedResult.margin + "/300µs" : "") +
-                (acceptedResult?.preReleaseUsed != null
-                    ? " · cache=0x" +
-                      Number(acceptedResult.preReleaseUsed).toString(16) : "") +
-                " · commits=" + stepCommits.map(hex32).join(",") + ".");
+            if (isVerboseLogging()) {
+                await verboseLog(stageName + " step " +
+                    (stepIdx + 1) + "/" + steps.length + " accepted after " +
+                    addrAttempts + " waves" +
+                    (acceptedResult?.margin != null
+                        ? " · margin=" + acceptedResult.margin + "/300µs" : "") +
+                    (acceptedResult?.preReleaseUsed != null
+                        ? " · cache=0x" +
+                          Number(acceptedResult.preReleaseUsed).toString(16) : "") +
+                    " · commits=" + stepCommits.map(hex32).join(",") + ".");
+            }
 
             /*
              * Give the host time to receive the accepted wave and step summary before
              * the next cache-address step or the verification reads begin.
              */
         } else {
-            await verboseLog(stageName + " step " +
-                (stepIdx + 1) + "/" + steps.length + " rejected after " +
-                addrAttempts + " waves: window=" + addrWinFail + ", cache=" + addrPreLow + ", path=" + addrPathMiss +
-                " · commits=" + stepCommits.map(hex32).join(",") + ".");
+            if (isVerboseLogging()) {
+                await verboseLog(stageName + " step " +
+                    (stepIdx + 1) + "/" + steps.length + " rejected after " +
+                    addrAttempts + " waves: window=" + addrWinFail + ", cache=" + addrPreLow + ", path=" + addrPathMiss +
+                    " · commits=" + stepCommits.map(hex32).join(",") + ".");
+            }
         }
 
         /*
@@ -327,22 +334,30 @@ export async function qualifyCacheBucketPeriod(input) {
     }
 
     /*
-     * Leave the candidate in this measured state. The next address-header copy
-     * replaces all 0x28 bytes. If planning or copying fails, retirement clears the
-     * valid byte before the handle can be closed.
+     * Leave the candidate in this measured state; the next address-header copy replaces all 0x28
+     * bytes. A refusal here means the entry offset did not behave as the reference two-copy test
+     * expects: original file bytes mean the read never reached the descriptor the header was
+     * written into, a partial match means it landed on a neighbouring field, and an unreadable
+     * offset points at the read itself.
      */
+    if (!periodAliasOk) {
+        await log("CACHE PERIOD: refused · read@0x28000=" + (periodHex || "unreadable") +
+            " · prime=" + String(primeHex || "").slice(0, 32) +
+            " · prefix=" + (periodPrefixOk ? "ok" : "failed") +
+            " · zero=" + (periodZeroOk ? "ok" : "failed"));
+    } else {
+        if (isVerboseLogging()) {
+            await verboseLog("CACHE PERIOD: qualified · read@0x28000=" + periodHex);
+        }
+    }
+
     return {ok: periodAliasOk, addressCopy};
 }
 
 /**
- * Read the alias offset through the original storage handle instead of the
- * candidate one. Both handles belong to the same save, so they hold separate cache
- * entries at separate heap positions, and the copy waves reach whichever entry sits
- * closest to the freed reservation block. A direct-mode run that leaves the
- * candidate entry untouched may still have retargeted this one, and that answer
- * says the offset search has been reading the wrong object.
- *
- * Read-only, so it is safe to call when a verdict is needed.
+ * Read the alias offset through the original storage handle instead of the candidate one. Both
+ * handles belong to the same save, so they hold separate cache entries, and the copy waves reach
+ * whichever entry sits closest to the freed reservation block. Read-only.
  */
 export function inspectStorageAliasCrossRead(input) {
     var config = input?.config;

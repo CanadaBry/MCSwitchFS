@@ -1,5 +1,8 @@
 // Render every log line in one styled <pre> block and forward it to the persistence layer when one exists.
 const MAX_VISIBLE_LOG_LINES = 100;
+
+/* Written to scrollTop to reach the last row; the browser clamps it, so no layout is read. */
+const LAYOUT_END = 1e7;
 let clearCurrentVisualLog = function () {};
 
 /** Clear the on-screen log panel, so the next attempt starts from an empty one. */
@@ -18,13 +21,35 @@ export function clearVisualLog() {
     clearCurrentVisualLog();
 }
 
-/** Route the loader's own console output through the payload log. The patch only lands once. */
-export function installLoaderLogPatch() {
+/*
+ * Pacing of the on-screen overlay, in milliseconds. A line costs 16.3 ms when it awaits its
+ * display frame, and a run writes about a hundred and sixty of them, so the wait is paid at most
+ * once per pacing window and every line in between resolves at once. The rows still land in the
+ * DOM in order.
+ */
+const LOG_FRAME_PACING_MS = 50;
+
+let lastFrameWaitAt = 0;
+
+/**
+ * Route the loader's own console output through the payload log. The patch only lands once.
+ *
+ * @param {object} input Patch inputs.
+ * @param {boolean} input.overlay False keeps the log chain and the persistence forwarder but
+ *     skips the on-screen panel and its frame pacing. A run whose log is captured on the PC pays
+ *     for an overlay nobody reads; the panel exists for the runs where the console screen is the
+ *     only output.
+ */
+export function installLoaderLogPatch({overlay = true} = {}) {
     const hostWindow = globalThis.window || globalThis;
 
     if (typeof hostWindow.log?.clear === "function") {
         return;
     }
+
+    /* What the patch displaces: the loader's own log function, captured before the overlay
+     * takes over the display. Chained below on every line. */
+    const previousLog = globalThis.log;
 
     const document = globalThis.document;
     let output = null;
@@ -39,12 +64,20 @@ export function installLoaderLogPatch() {
         }
     };
 
+    /*
+     * Whether the current output already carries the stylesheet. `applyConsoleStyle` reads the
+     * viewport width and rewrites sixteen properties, so styling is a creation cost, not a
+     * per-line one.
+     */
+    let styled = false;
+
     function ensureOutput() {
         if (!document?.body) {
             return null;
         }
 
         if (!output?.isConnected) {
+            styled = false;
             visibleLines.length = 0;
             output = document.createElement("pre");
             document.body.appendChild(output);
@@ -57,13 +90,32 @@ export function installLoaderLogPatch() {
             }
         }
 
-        compact = applyConsoleStyle(output, document);
+        if (!styled) {
+            compact = applyConsoleStyle(output, document);
+            styled = true;
+        }
+
         return output;
     }
 
     const patchedLog = function (...args) {
-        const timestamp = formatTimestamp(new Date());
         const message = String(args[0]);
+
+        if (!overlay) {
+            forwardPersistedLog(message);
+
+            if (typeof previousLog === "function") {
+                const chained = previousLog.apply(this, args);
+
+                if (chained && typeof chained.catch === "function") {
+                    chained.catch(() => {});
+                }
+            }
+
+            return Promise.resolve();
+        }
+
+        const timestamp = formatTimestamp(new Date());
         const messageLines = message.replace(/\r\n?/g, "\n")
             .split("\n");
 
@@ -72,17 +124,56 @@ export function installLoaderLogPatch() {
         if (logOutput) {
             appendLogRows(logOutput, document, messageLines, timestamp,
                           compact, visibleLines);
-            logOutput.scrollTop = logOutput.scrollHeight;
+            /* A write, not a read: `scrollHeight` forces a layout of every appended row. */
+            logOutput.scrollTop = LAYOUT_END;
         }
 
         forwardPersistedLog(message);
+
+        /*
+         * Chain the original: it owns the TCP echo that --save-logs collects on the PC and
+         * the relay wrap when one is armed, so this patch is a tap, never a replacement -- a
+         * line that stops here would vanish from the PC-side record. The overlay stays the
+         * only visible surface: ensureOutput detaches the original's own <pre>, so its
+         * display side effect disappears and only its echo survives.
+         */
+        if (typeof previousLog === "function") {
+            const pending = previousLog.apply(this, args);
+
+            if (pending && typeof pending.catch === "function") {
+                pending.catch(() => {});
+            }
+        }
+
+        const now = Date.now();
+
+        if (now - lastFrameWaitAt < LOG_FRAME_PACING_MS) {
+            return Promise.resolve();
+        }
+
+        lastFrameWaitAt = now;
         return waitForDisplayFrame(hostWindow);
     };
 
     patchedLog.clear = clearCurrentVisualLog;
+    /*
+     * A milestone needs one real frame, not the paced promise patchedLog returns: after a line
+     * written less than one pacing window ago, that promise is already resolved and the caller
+     * would continue without a repaint. Only the overlay can wait for a frame, so a run without
+     * it exposes no hook and logMilestone pays nothing.
+     */
+    patchedLog.requestFrame = overlay
+        ? function () {
+            lastFrameWaitAt = Date.now();
+            return waitForDisplayFrame(hostWindow);
+        }
+        : null;
     hostWindow.log = patchedLog;
     globalThis.log = patchedLog;
-    ensureOutput();
+
+    if (overlay) {
+        ensureOutput();
+    }
 }
 
 function forwardPersistedLog(message) {
@@ -97,7 +188,21 @@ function forwardPersistedLog(message) {
     } catch {}
 }
 
+/*
+ * One rendered frame before the caller continues -- a bare rAF await, except that the host does
+ * not always paint: the chat loader's frame pump can be idle while a payload runs, and there a
+ * bare await never returns. The frame loop is therefore learned once on
+ * the first line that waits: "alive" awaits the frame on every later line, "dead" resolves at
+ * once, so the run pays the bound at most once (FRAME_WAIT_BOUND_MS).
+ */
+const FRAME_WAIT_BOUND_MS = 500;
+let frameLoop = "unknown";
+
 function waitForDisplayFrame(hostWindow) {
+    if (frameLoop === "dead") {
+        return Promise.resolve();
+    }
+
     let requestFrame = hostWindow.requestAnimationFrame;
     let frameWindow = hostWindow;
 
@@ -110,7 +215,32 @@ function waitForDisplayFrame(hostWindow) {
         return Promise.resolve();
     }
 
-    return new Promise(resolve => requestFrame.call(frameWindow, resolve));
+    if (frameLoop === "alive" || typeof globalThis.setTimeout !== "function") {
+        return new Promise(resolve => requestFrame.call(frameWindow, resolve));
+    }
+
+    return new Promise(resolve => {
+        let settled = false;
+
+        const settle = outcome => {
+            if (settled) {
+                return;
+            }
+
+            settled = true;
+            frameLoop = outcome;
+            globalThis.clearTimeout(timer);
+            resolve();
+        };
+
+        const timer = globalThis.setTimeout(() => settle("dead"), FRAME_WAIT_BOUND_MS);
+
+        try {
+            requestFrame.call(frameWindow, () => settle("alive"));
+        } catch {
+            settle("dead");
+        }
+    });
 }
 
 function formatTimestamp(date) {

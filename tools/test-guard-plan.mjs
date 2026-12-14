@@ -28,7 +28,7 @@ globalThis.__CIVSWITCH_CORE_API__ = {
 const configModule = await import("../src/core/config.mjs");
 const {buildPlans, rolesForWave} = await import("../src/core/helpers/wave.mjs");
 
-const {createFspIdentityConfig, planGuardLadder, planSafeShots, planShotComposition,
+const {createFspIdentityConfig, planSafeShots, planShotComposition,
     predictMarkerOffset, validateGuardPlan} = configModule;
 
 const config = createFspIdentityConfig();
@@ -137,14 +137,6 @@ if (schedule.length) {
 assert.equal(config.PAYLOAD_BYTES % config.SLOT_SIZE, 0,
              "the payload keeps the transport geometry constant");
 
-const ladder = planGuardLadder({runPages: calibratedRunPages});
-const best = ladder[0];
-
-assert.ok(best.guardCount > config.GUARD_ROLES.length,
-          "the reachable dose is a step on the ladder, not its optimum");
-assert.ok(ladder.some(rung => rung.guardCount === config.GUARD_ROLES.length),
-          "the shipped dose appears on the calibrated ladder");
-
 /* ----- Step order ----- */
 
 const gates = {
@@ -156,7 +148,10 @@ const gates = {
     earlyHole: 0x1600n,
     completedFlag: 0x1500n,
     spacingDecision: 0x1a00n,
-    roleDoneFlags: 0x1b00n
+    roleDoneFlags: 0x1b00n,
+    copyGateA: 0x1c00n,
+    copyGateB: 0x1d00n,
+    heldReadyGate: 0x1e00n
 };
 const REQ = [];
 for (let i = 0; i < 13; i++) {

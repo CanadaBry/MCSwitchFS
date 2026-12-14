@@ -110,28 +110,3 @@ function scanBlockForPrefix(buffer, length, step) {
     return {at, digest};
 }
 
-/**
- * First block where two probe results read different bytes, or how many blocks matched when
- * none did. The probes must come from handles over the same content storage: untouched entries
- * return identical file bytes, so any divergence means one read was served from a rewritten
- * entry - the differential hunts the effect of a rewrite, not the 18-byte signature.
- *
- * @param {object} probeA First probe result, carrying `digests`.
- * @param {object} probeB Second probe result, carrying `digests`.
- * @param {number} [blockLimit] Compare at most this many blocks; the default compares all shared blocks.
- * @returns {object} `{compared, mismatchBlock}`, `mismatchBlock` null when every compared block matched.
- */
-export function firstDigestMismatch(probeA, probeB, blockLimit) {
-    const digestsA = Array.isArray(probeA?.digests) ? probeA.digests : [];
-    const digestsB = Array.isArray(probeB?.digests) ? probeB.digests : [];
-    const limit = Number.isInteger(blockLimit) && blockLimit > 0 ? blockLimit : Infinity;
-    const compared = Math.min(digestsA.length, digestsB.length, limit);
-
-    for (let block = 0; block < compared; block++) {
-        if (digestsA[block] !== digestsB[block]) {
-            return {compared, mismatchBlock: block};
-        }
-    }
-
-    return {compared, mismatchBlock: null};
-}

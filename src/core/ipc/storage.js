@@ -39,7 +39,10 @@ function resetStorageReadProtocol() {
 function openContentStorageDiagnostic(rootSession) {
     const pkt = allocPage(0x2000);
     prepPacket(pkt, 4, 8, [[16, 0x49434653], [24, 200]]);
-    const transport = sendIPC(rootSession, pkt);
+    /* The command takes one input -- the storage id, at +0x20 -- and an unwritten field rides on
+     * whatever allocPage returned, so zero it instead of trusting the residue. */
+    write32(pkt + 0x20n, 0n);
+    const transport = Number(sendIPC(rootSession, pkt)) >>> 0;
     const reply = cmifReply(pkt);
 
     if (reply.result !== 0 || reply.moves.length !== 1) {
@@ -57,7 +60,7 @@ function openContentStorageDiagnostic(rootSession) {
 }
 
 /**
- * Open a content storage and return its handle, preserving the legacy failure contract.
+ * Open a content storage and return its handle, or 0 on failure.
  * @param {number} rootSession Root fsp-srv session handle.
  * @returns {number} The IStorage handle (u32), or 0 on failure.
  */

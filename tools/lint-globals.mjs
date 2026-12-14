@@ -24,8 +24,16 @@ const GLOBALS_ANCHOR = "\"globals\": {";
 const ENTRY_INDENT = " ".repeat(8);
 const CLOSING_INDENT = " ".repeat(4);
 
-// Loader and GameFace provide these globals; no core file declares them.
-const NATIVE_GLOBALS = ["Network", "Sound", "free", "gc", "malloc", "sdk_base"];
+/*
+ * Loader and GameFace provide these globals; no core file declares them.
+ *
+ * `read_buffer` and `get_backing_store` are documented in the port's
+ * BRIDGE-CONTRACT.md as console-side primitives, but no core file calls them yet,
+ * so the payload cannot prove them at build time. `examples/probe-bulk-read.js`
+ * is the runtime check: it logs `typeof` for each one and skips what is missing.
+ */
+const NATIVE_GLOBALS = ["Network", "Sound", "addrof", "addrof_compressed", "addrof_unstable",
+    "cage_base", "free", "gc", "get_backing_store", "main_base", "malloc", "read_buffer", "sdk_base"];
 
 function main() {
     const source = fs.readFileSync(CONFIG_PATH, "utf8");

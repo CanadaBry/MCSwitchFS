@@ -57,7 +57,28 @@ function createGateBlock() {
         sampledEarlyHole:   block + 0x800n,
         zeroByte:              block + 0x900n,
         spacingDecision:       block + 0xA00n,
-        roleDoneFlags:         block + 0xB00n
+        roleDoneFlags:         block + 0xB00n,
+        /*
+         * Copy-send gates: one 32-bit word per copy index, at `copyGateA + 4 * k` and
+         * `copyGateB + 4 * k`. K is capped at seven, so seven words fit the 0x100-byte slot of
+         * each bank. Fragment 1 raises A, fragment 2 raises B, and the trigger waits on the last
+         * fragment's bank.
+         *
+         * `copyGateC` carries the step boundary: the trigger raises word k once its copy has
+         * answered, and the first fragment of copy k + 1 waits on it, so a later copy whose pieces
+         * land before the previous command has read the file cannot rewrite 0x42 over an
+         * installed zero.
+         */
+        copyGateA:             block + 0xC00n,
+        copyGateB:             block + 0xD00n,
+        copyGateC:             block + 0xF00n,
+        /*
+         * One word per held role (canary plus the dose slots), at `heldReadyGate + 4 * i`.
+         * A held role raises its word immediately before its send; the trigger waits for all
+         * of them and then sleeps 100 us, so every held span starts before the first copy and
+         * is still in flight when it leaves. The block is memset by the wave reset.
+         */
+        heldReadyGate:         block + 0xE00n
     };
 }
 
@@ -126,9 +147,13 @@ function frameArgSlot(frameAddr, count, stepIndex, argIndex) {
  *
  * `sendIndices` holds the last SEND step of each of the 13 worker roles.
  *
+ * `sharedPktBackups` reuses the packet backups of another frame set. A second plan
+ * that only changes one role's steps sends the same packets, so rebuilding their
+ * backups would allocate thirteen pages to hold the same bytes twice.
+ *
  * @returns {{frames: object[], backups: bigint[], pktBackups: bigint[]}}
  */
-function buildWaveFrames(plans, packets, triggerBuf, sendIndices) {
+function buildWaveFrames(plans, packets, triggerBuf, sendIndices, sharedPktBackups) {
     var frames = plans.map(function(p) {
         return buildRawFrame(p);
     });
@@ -157,11 +182,14 @@ function buildWaveFrames(plans, packets, triggerBuf, sendIndices) {
         frameBackups.push(bk);
     }
 
-    var pktBackups = [];
-    for (var i = 0; i < 13; i++) {
-        var bk = allocPage(0x2000);
-        call_rop(GADGET_MEMCPY, bk, packets[i], 0x1000n);
-        pktBackups.push(bk);
+    var pktBackups = sharedPktBackups || [];
+
+    if (!sharedPktBackups) {
+        for (var i = 0; i < 13; i++) {
+            var bk = allocPage(0x2000);
+            call_rop(GADGET_MEMCPY, bk, packets[i], 0x1000n);
+            pktBackups.push(bk);
+        }
     }
 
     return { frames: frames, backups: frameBackups, pktBackups: pktBackups };
@@ -389,14 +417,20 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
  * Collect the send-interval spans from the frame results: one { name, start, end }
  * per role whose SEND completed.
  */
-function collectSpans(frames, sendIndices, roleLabels) {
+function collectSpans(frames, sendIndices, roleLabels, firstSendIndices) {
     var spans = [];
     for (var i = 0; i < sendIndices.length; i++) {
         if (sendIndices[i] < 0) {
             continue;
         }
 
-        var pre = readFrameResult(frames[i].frame, sendIndices[i] - 1);
+        /*
+         * A role with several sends spans from the tick before its first send to the tick after
+         * its last one; reading both ends off the last send covered only the final copy.
+         */
+        var startIndex = Array.isArray(firstSendIndices) && firstSendIndices[i] >= 0
+            ? firstSendIndices[i] : sendIndices[i];
+        var pre = readFrameResult(frames[i].frame, startIndex - 1);
         var post = readFrameResult(frames[i].frame, sendIndices[i] + 1);
 
         if (pre === FRAME_SENTINEL || post === FRAME_SENTINEL) {
@@ -454,16 +488,56 @@ function qualifyOverlap(spans, trigSpan, overlapRoles, throughRoles, heldRoles) 
     });
 
     var holeSpan = getSpan(spans, "bottleneck");
-    var guard1Span = getSpan(spans, "guard1");
-    var receiveMarginUs = (holeSpan && guard1Span)
-        ? ticksToUs(holeSpan.end - guard1Span.start) : null;
+    /*
+     * The tightest dose slot, not a hardcoded label: the margin must pass at the weakest link,
+     * and which slot starts last follows the guard delays, not the role naming.
+     */
+    var tightestGuard = null;
+
+    for (var gi = 0; gi < spans.length; gi++) {
+        var candidate = spans[gi];
+
+        if (candidate.name.indexOf("guard") !== 0 && candidate.name.indexOf("filler") !== 0) {
+            continue;
+        }
+
+        if (!tightestGuard || candidate.start > tightestGuard.start) {
+            tightestGuard = candidate;
+        }
+    }
+
+    var marginUsRaw = (holeSpan && tightestGuard)
+        ? ticksToUs(holeSpan.end - tightestGuard.start) : null;
+    var receiveMarginUs = marginUsRaw;
+
+    /*
+     * A margin of minutes is not a margin: it means one of the two ends came from a slot the
+     * frame no longer stamps, so the subtraction is meaningless. Report it unmeasured instead of
+     * letting a fake number decide a gate.
+     */
+    if (receiveMarginUs !== null && Math.abs(receiveMarginUs) > 1000000) {
+        receiveMarginUs = null;
+    }
 
     return {
         shapeCount: overlapRoles.length - shapeMissing.length,
         shapeMissing: shapeMissing,
         pendingDuring: pendingDuring,
-        receiveMarginUs: receiveMarginUs
+        receiveMarginUs: receiveMarginUs,
+        marginUsRaw: marginUsRaw,
+        marginSpan: tightestGuard ? tightestGuard.name : null
     };
+}
+
+// Index of the first SEND step in a plan.
+function findFirstSendIndex(plan) {
+    for (var k = 0; k < plan.length; k++) {
+        if (plan[k].fn === IPC_SEND_DISPATCHER) {
+            return k;
+        }
+    }
+
+    return -1;
 }
 
 // Index of the last SEND step in a plan.

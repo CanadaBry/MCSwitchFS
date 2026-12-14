@@ -232,9 +232,12 @@ function wrapBundle(bundle, apiEntries) {
 function makePayload(bundle, apiEntries, forceVerbose = false, relay = {host: "", port: 0}) {
     const flags = [];
 
-    if (forceVerbose) {
-        flags.push(`globalThis.__CIVSWITCHFS_FORCE_VERBOSE__ = true;`);
-    }
+    /*
+     * Always written, never only when set: the payload runs in a process that outlives it,
+     * so a flag left behind by an earlier send would silently keep verbose on for every
+     * later run. The build decides the mode, not the history of the process.
+     */
+    flags.push(`globalThis.__CIVSWITCHFS_FORCE_VERBOSE__ = ${forceVerbose ? "true" : "false"};`);
 
     /*
      * The relay address is injected rather than edited in config: the build that ships the

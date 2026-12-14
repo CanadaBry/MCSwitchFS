@@ -56,7 +56,6 @@ const payloadFiles = [
     path.join(SRC_DIR, "core.js"),
     path.join(SRC_DIR, "core", "steps", "setup.mjs"),
     path.join(SRC_DIR, "core", "steps", "alias.mjs"),
-    path.join(SRC_DIR, "core", "steps", "drain.mjs"),
     path.join(SRC_DIR, "core", "steps", "discovery.mjs"),
     path.join(SRC_DIR, "core", "steps", "cleanup.mjs"),
     path.join(SRC_DIR, "core", "ipc", "entry-type.mjs"),

@@ -63,6 +63,17 @@ const SVC_GetThreadCoreMask = sdk_base + 0x168b7cn; // x0=&out_core, x1=&out_mas
  * SVC_GetThreadCoreMask.
  */
 var SVC_SetThreadCoreMask = 0n;
+
+/*
+ * svcSetThreadActivity (svc 0x32) has no recorded offset: the wrapper table moves
+ * between builds, so it is located at runtime by the same `svc #imm ; ret` scan that
+ * finds SVC_SetThreadCoreMask, and cached here.
+ *
+ * It takes w0=handle and w1=activity (0 Runnable, 1 Paused). The kernel refuses to
+ * pause the calling thread with ResultBusy, which is the whole reason a freeze does
+ * not need to know which thread it is running on.
+ */
+let SVC_SetThreadActivity = 0n;
 const SVC_WaitSync = sdk_base + 0x168bf4n; // x0=&out_idx, x1=handles, w2=count, x3=timeout_ns
 
 // ----- nn::os thread manager list (for borrowing priority from live threads) -----

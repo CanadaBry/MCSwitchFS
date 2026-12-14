@@ -1,5 +1,5 @@
 import coreRuntime from "../runtime.mjs";
-import {log, verboseLog} from "../logger.mjs";
+import {isVerboseLogging, log, verboseLog} from "../logger.mjs";
 import {readEntryTypeChecked} from "../ipc/entry-type.mjs";
 import {formatCode} from "../log-format.mjs";
 
@@ -106,12 +106,10 @@ export async function retireCandidateCacheAndClose({
     }
 
     /*
-     * The signed address header marks its cache entry dirty (+0x11) and points the block
-     * at a RAM target. Invalidating a dirty entry flushes it instead of dropping it, so
-     * that state can only be retired through the retained endpoint. Without one, stop and
-     * ask for a reboot instead of flushing a bogus key. This path is reached when the
-     * address stage fails after installing its header, or when promotion fails before the
-     * endpoint exists.
+     * The signed address header marks its cache entry dirty (+0x11) and points the block at a
+     * RAM target. Invalidating a dirty entry flushes it instead of dropping it, so that state can
+     * only be retired through the retained endpoint. Without one, stop and ask for a reboot
+     * instead of flushing a bogus key.
      */
     if (candidateHandle && candidateCacheNeedsRetirement && candidateCloseSafe &&
         addressCopy?.addressHeaderDirty === true) {
@@ -132,8 +130,11 @@ export async function retireCandidateCacheAndClose({
             Number.isSafeInteger(storageSize.size) && storageSize.size > 0) {
             const invalidation = ipcStorageInvalidate(candidateHandle, 0, storageSize.size);
             storageInvalidated = invalidation.error === 0;
-            await verboseLog("CLEANUP: storage cache invalidate result=" + hex32(invalidation.error) +
-                " transport=" + hex32(invalidation.transport));
+
+            if (isVerboseLogging()) {
+                await verboseLog("CLEANUP: storage cache invalidate result=" + hex32(invalidation.error) +
+                    " transport=" + hex32(invalidation.transport));
+            }
         }
 
         if (storageInvalidated) {
@@ -146,9 +147,13 @@ export async function retireCandidateCacheAndClose({
                 candidateCacheRetired = true;
                 addressCopy = {...addressCopy, candidateCacheRetired,
                     candidateCacheVerification: "fresh-readback-original"};
-                await verboseLog("CLEANUP: cache readback prefix=" +
-                    verification.freshPrefix.hex + " · alias=" +
-                    verification.freshAlias.readbackHex);
+
+                if (isVerboseLogging()) {
+                    await verboseLog("CLEANUP: cache readback prefix=" +
+                        verification.freshPrefix.hex + " · alias=" +
+                        verification.freshAlias.readbackHex);
+                }
+
                 await log("Candidate cache readback passed on a fresh storage.");
             } else {
                 candidateCloseSafe = false;
@@ -156,7 +161,11 @@ export async function retireCandidateCacheAndClose({
                     "candidate-cache-verification-unconfirmed";
                 addressCopy = {...addressCopy, candidateCacheRetired: false,
                     candidateCacheVerification: verification.stage};
-                await verboseLog(formatInvalidationReadbackStatus(verification));
+
+                if (isVerboseLogging()) {
+                    await verboseLog(formatInvalidationReadbackStatus(verification));
+                }
+
                 await log("Candidate cache readback was not confirmed.");
             }
         } else {
@@ -193,10 +202,9 @@ export async function retireCandidateCacheAndClose({
 }
 
 /**
- * S22: delete save:/hole, then close every handle the attempt still owns. A
- * skipped or failed cleanup reports unsafe to retry.
- *
- * The legacy `ok` field is always true; `cleanupVerified` carries the real verdict.
+ * S22: delete save:/hole, then close every handle the attempt still owns. A skipped or failed
+ * cleanup reports unsafe to retry. `ok` is always true for legacy callers; `cleanupVerified`
+ * carries the real verdict.
  */
 export async function cleanupScratchAndHandles({
     SCRATCH_DIR,
@@ -205,7 +213,6 @@ export async function cleanupScratchAndHandles({
     candidateCacheRetired,
     retainedEndpointActive,
     domainSession,
-    drainStorages = [],
     extentTriggerHandle,
     extraStorages,
     prePinGroups = [],
@@ -262,10 +269,6 @@ export async function cleanupScratchAndHandles({
         addCloseTarget(extentTriggerHandle, "extent-trigger");
         addCloseTarget(savedHandle, "save-fs");
         addCloseTarget(temporaryHandle, "temporary-fs");
-
-        for (let storageIndex = 0; storageIndex < drainStorages.length; storageIndex++) {
-            addCloseTarget(drainStorages[storageIndex], "drain-storage-" + storageIndex);
-        }
 
         addCloseTarget(storageHandle, "storage");
         addCloseTarget(auxiliaryStorageHandle, "aux-storage");
@@ -337,7 +340,6 @@ export async function cleanupScratchAndHandles({
     }
 
     return {
-        /* Keep the legacy `ok` contract: this workflow reports `cleanupVerified` instead. */
         ok: true,
         cleanupVerified: cleanupOk,
         attempted: cleanupAttempted,
@@ -372,7 +374,11 @@ export async function runHoleCleanupHandler(attemptState) {
         attemptState.holeCleanupVerified = false;
         attemptState.safeToRetry = false;
         await log("Candidate cache retirement is unverified. Skipped /hole cleanup; hard reboot required.");
-        await verboseLog("HOLE FALLBACK: skipped before filesystem IPC; the fallback save handle is left untouched until reboot.");
+
+        if (isVerboseLogging()) {
+            await verboseLog("HOLE FALLBACK: skipped before filesystem IPC; the fallback save handle is left untouched until reboot.");
+        }
+
         return false;
     }
 
@@ -381,7 +387,11 @@ export async function runHoleCleanupHandler(attemptState) {
     if (!handle) {
         attemptState.holeAbsentVerified = false;
         attemptState.holeCleanupVerified = false;
-        await verboseLog("HOLE FALLBACK: no independent save handle; absence cannot be verified.");
+
+        if (isVerboseLogging()) {
+            await verboseLog("HOLE FALLBACK: no independent save handle; absence cannot be verified.");
+        }
+
         return false;
     }
 
@@ -397,7 +407,9 @@ export async function runHoleCleanupHandler(attemptState) {
     };
 
     try {
-        await verboseLog("HOLE FALLBACK: checking /hole on the reserved temporary save handle.");
+        if (isVerboseLogging()) {
+            await verboseLog("HOLE FALLBACK: checking /hole on the reserved temporary save handle.");
+        }
 
         if (!attemptState.workersQuiesced) {
             fallback.reason = "workers-not-quiesced";
@@ -487,7 +499,9 @@ export async function runHoleCleanupHandler(attemptState) {
         attemptState.cleanupVerified = true;
     }
 
-    await verboseLog(formatHoleFallbackSummary(attemptState, fallback));
+    if (isVerboseLogging()) {
+        await verboseLog(formatHoleFallbackSummary(attemptState, fallback));
+    }
 
     return attemptState.holeCleanupVerified;
 }

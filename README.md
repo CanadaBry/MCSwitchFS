@@ -7,7 +7,7 @@ CivSwitchFS races `fsp-srv` heap allocations to rewrite a content-storage cache 
 Semi-untethered: install the persistent payload once over the network, then every launch runs from the game save with no computer needed.
 
 > [!WARNING]
-> Each failed wave writes path bytes at an unknown heap address. The exploit includes abort guards, heap-counter verification, and post-wave safety checks, but the risk is not zero. Read [BRICK_RISKS.md](BRICK_RISKS.md) for the failure states and when to hard reboot.
+> A failed wave can write its path bytes at an unknown heap address. Abort guards, heap counters and post-wave checks reduce the risk, but it is not zero. Read [BRICK_RISKS.md](BRICK_RISKS.md) for the failure states and when to hard reboot.
 
 ---
 
@@ -70,6 +70,18 @@ Leave it running before the game loads the save: a receiver started later only s
 
 Restart Civilization VII, then load the save prepared for CivSwitchFS. The persistent image starts the exploit and payload from that save. No computer or network connection is needed for later launches.
 
+#### Send a single run from the PC
+
+The network send talks to the same loader the save starts. That loader must be waiting at its `Awaiting payload at <ip>:<port>` line before a send can connect. After loading the save, press **B**: the payload finishes the current wave, cleans up and stops, and the loader goes back to waiting.
+
+With the loader waiting, send one run and keep its full log on the PC:
+
+```bash
+npm run send -- --save-logs <console-ip>
+```
+
+Every log line lands in a timestamped file under `logs/`, and the command prints the file path before the run starts. Verbose summaries turn on automatically. Without `--save-logs`, the same send scrolls the log in the terminal.
+
 #### Controls
 
 - **B** or **Cancel**: finish the current wave, clean up, then stop without starting more waves or attempts
@@ -81,7 +93,7 @@ These controls work while the exploit is running.
 
 ### How it works
 
-Read [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for the exploit walkthrough, from cache-entry rewrite to PID promotion. The wave timing and all tunable constants are in [src/core/config.mjs](src/core/config.mjs).
+Read [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for the exploit walkthrough, from the heap gate to cache-entry rewrite and PID promotion. The wave timing and all tunable constants are in [src/core/config.mjs](src/core/config.mjs).
 
 ---
 
@@ -97,13 +109,14 @@ npm run example:user-storage -- <console-ip>
 
 ### Troubleshooting
 
-- **`You just Civ Sevened your machine, congrats`**: the exploit succeeded and the elevated session is available as `globalThis.fspSrv` for follow-up payloads.
-- **`Pin qualified before the candidate storage.`**: the direct path qualified its cache pin and is moving on to candidate setup and alias installation.
-- **`Cache alias readback is original` or `displaced`**: the copy did not confirm an alias at the configured marker. A safe retry keeps the same marker and allocation order. Four consecutive unusable readbacks stop the run.
-- **Every attempt reports `original` while the console is online**: every failing log collected so far comes from a console with the network active. The same consoles succeeded right after switching to airplane mode. Enable airplane mode before launching Civilization VII, then load the save. 
-- **Saving the log of a network run**: `npm run send -- --save-logs <console-ip>` keeps every line in a timestamped file under `logs/` instead of scrolling it on screen. It prints the file path when the run ends and turns verbose summaries on.
+- **Sometimes you can just be unlucky**: typically maybe you won't alias, a reboot can help in that case
+- **Hang on verifying the adress**: that can happen, just hard reboot
+- **Multiple fail attempts after restart**: that can happen too, just play with the heap: air plane mode on and off while in game, waiting a bit in the menu, stuff like that can help
+- **`You just Civ Sevened your machine in 7.0 s (1 burst), congrats!`**: the exploit succeeded and the elevated session is available as `globalThis.fspSrv` for follow-up payloads. The burst count says how many pages the sweep had to hold.
+- **`The heap window sits N pages above the shot band`**: the gate is draining the level before the attempts, read-fill first, then committed write cycles. A cap that never comes down to the band still lets the attempts run, with the verdict on the log. If they all miss, relaunch the game: its next fresh boot starts in the band.
+- **`Cache alias readback=original · miss=total`** (a short): the write stopped below the array, which proves the run is bigger than the entry assumed. The next attempt holds one more page. Six full shorts mean the run is past the attempt budget: relaunch the game for a fresh boot.
+- **`replay=1/2` in the `ATTEMPT STATE` line**: the shot aliased but the address stage found no plan, so the same configuration is rebuilt instead of moving to the next schedule entry.
 - You can use a persisted save with relay also to gather logs
-- If it doesn't work for you three time, it most likely won't work until you change your heap state (airplane mode, less profile / saves etc)
 - **`STATE IS SAFE TO RESTART`**: cleanup verified that workers stopped, the candidate cache is safe or retired, `/hole` is gone, tracked allocations were released, all PID writes were restored, and no retained endpoint is active. No known hazard forces a hard reboot before shutting down, but the hard reboot stays the lowest-risk exit, and the next run needs it anyway for a fresh heap.
 - **`STATE IS UNSAFE`**: do not close the game or reboot normally. Hard reboot by holding the power button for 15 seconds. See [the hard reboot explanation](BRICK_RISKS.md#why-a-hard-reboot-is-the-safe-option-here).
 - **`STATE IS UNKNOWN`**: cleanup could not be verified. Treat it as unsafe and hard reboot as described above.
@@ -114,6 +127,8 @@ If several runs stop at the same alias readback state or memory discovery cannot
 2. For a physical cartridge, eject it, select Civilization VII on the HOME menu, press **+**, then choose **Data Management > Delete Software**. Reinsert the cartridge afterward.
 3. Set up CivSwitch again, run `npm run persist -- <console-ip>` while its loader is reachable, then restart Civilization VII and load the prepared save.
 
+Alternatively you can also try to play with the heap by setting airplane mode on and off while in the game.
+
 ---
 
 ### Credits
@@ -123,6 +138,7 @@ If several runs stop at the same alias readback state or memory discovery cannot
 - **Slapah/CivSwitch**: first working ns2jb port for Civ VII. After his code was stolen, he chose to remove it.
 - **[Kurumuz/ns2jb](https://gitlab.com/kurumuz/ns2jb)**: improved version of ns2jb
 - **Alula**: improved FS acquisition advice
+- **[so1anum/ns2jb](https://gitlab.com/so1anum/ns2jb)**: new heap grooming techniques
 - **Ave**: listened to all of my shit for days
 
 ---

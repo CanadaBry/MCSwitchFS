@@ -334,22 +334,6 @@ export function isSafeCacheTailOrCleanEntries(bytes, start, storageSize) {
     return true;
 }
 
-/**
- * A copy that landed on descriptor `slot` means the cache array sits `slot * 0x90` bytes
- * before the copy position, so the next attempt moves the marker back by that much. The
- * marker never drops below the payload's writable window.
- */
-export function nextMarkerOffset(usedMarker, landingSlot, lowerBound) {
-    if (!Number.isSafeInteger(usedMarker) || !Number.isInteger(landingSlot) ||
-        landingSlot <= 0 || !Number.isSafeInteger(lowerBound)) {
-        return usedMarker;
-    }
-
-    const wanted = usedMarker - landingSlot * 0x90;
-
-    return wanted < lowerBound ? lowerBound : wanted;
-}
-
 /** Read an entry type from an already-built path buffer, without re-encoding it. */
 export function ipcGetEntryTypeRawBytes(handle, bytes) {
     var pathBuf = allocPage(0x1000);
@@ -507,7 +491,6 @@ export function cleanup(input) {
     const auxiliaryStorageHandle = input.auxiliaryStorageHandle;
     const candidateHandle = input.candidateHandle;
     let domainSession = input.domainSession;
-    const drainStorages = input.drainStorages || [];
     const extentTriggerHandle = input.extentTriggerHandle;
     const pinHandle = input.pinHandle;
     const rootClones = input.rootClones || [];
@@ -534,12 +517,6 @@ export function cleanup(input) {
 
     if (triggerHandle) {
         closeHandle(triggerHandle);
-    }
-
-    for (let storageIndex = 0; storageIndex < drainStorages.length; storageIndex++) {
-        if (drainStorages[storageIndex]) {
-            closeHandle(drainStorages[storageIndex]);
-        }
     }
 
     if (storageHandle) {

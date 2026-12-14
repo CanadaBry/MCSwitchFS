@@ -20,7 +20,7 @@ Three moments put the console at risk.
 
 ### 1. During each wave (the risk you cannot remove)
 
-Each wave frees 59 reservation objects while 11 IPC requests are still in flight. For a moment, path-normalization writes reuse that freed memory.
+Each wave frees 59 reservation objects while the wave's other requests are still in flight. For a moment, path-normalization writes reuse that freed memory.
 
 `fsp-srv` serves every filesystem client in one process. If another service sends a request in that window and reads from the transitional heap, it can walk away with bad data and persist it. We do not control that.
 
@@ -50,10 +50,22 @@ Recovery is retirement waves: they overwrite the entry header with `0x42` bytes,
 
 ---
 
+### What the production setup adds
+
+Four choices in this repository narrow the risks above. None of them removes the section 1 window.
+
+- **The guard dose.** The dose is eight `0x330` chunks. On a one-page run, that dose lands the copy buffer past the array, where the readback sees the damage. A six-chunk dose would land it inside the descriptors and damage them while the readback reports a clean miss. Eight is fixed on purpose.
+- **The burst rule.** A page is charged only after a full short proves the run is bigger than the entry assumed, never after a hit. The entry just past a hit would write above the array, where neither the readback nor the canary can see it. The attempt loop refuses to fire it.
+- **The regime gate.** Each drain cycle writes 7 MiB of dirty data and commits before the next cycle starts: the save's ~8 MiB outstanding-dirty cap is never exceeded. A 16 MiB free-space guard keeps the attempts' 12 MiB temporary-save need intact. The parked files live under `/NS2_REGIME` on the save. The teardown returns them; a crashed run leaves them, and the next gate deletes them and commits before it reads the level. The read-fill arm only reads.
+- **The freeze.** The game's threads are suspended from arrival to the end of the copy waves. That silences the game's own traffic during the race, not the rest of the console: `fsp-srv` keeps serving every other client. A payload that dies inside the frozen window leaves the threads suspended, and the game will not respond. One boot hung when the freeze landed during a post-drain allocation storm: a send waited on a lock held by a paused thread. The freeze now lands only at attempt start, never inside a drain.
+
+---
+
 ### What to do
 
 - Let the run finish. A failed attempt is not dangerous by itself. The last log line tells you where you stand.
 - Never reboot or close the game while the exploit is running.
+- A crash between a `FREEZE:` line and the matching `THAW:` line leaves the game's threads suspended: the game will not respond. Close it from the HOME menu, or hard reboot if the console itself does not answer.
 - Any log line starting with **`STATE IS UNSAFE`** means: do not close the game or reboot normally. Hard reboot now, hold the power button for 15 seconds.
 - **`STATE IS SAFE TO RESTART`** means no dirty cache entry remains. No known hazard forces the hard reboot before shutting down, but the hard reboot stays the lowest-risk exit, and the next run needs it anyway for a fresh heap.
 - `You just Civ Sevened your machine, congrats` means it worked. The write endpoint stays active on purpose, for follow-up payloads. `/hole` is gone and the temporary handles are closed.

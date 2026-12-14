@@ -9,7 +9,6 @@ import assert from "node:assert/strict";
 import {
     formatAliasPrefixProbe,
     formatAttemptStateLine,
-    formatDrainSummary,
     formatHeapCounter,
     formatOpenFootprint,
     formatRegimeLine,
@@ -17,9 +16,6 @@ import {
     formatStorageReadProtocol,
     formatWarmupLine,
     formatWaveCounters,
-    getArrayClassDrainProgress,
-    isArrayClassSlabSignal,
-    resolveDrainOutcome,
     formatWaveOutcome,
     formatWavePhaseLine,
     formatWaveStateLine,
@@ -142,6 +138,17 @@ assert.equal(formatAttemptStateLine(attemptState, 3),
 assert.equal(formatAttemptStateLine({}, 1),
              "ATTEMPT STATE: attempt=1 warmup=0 marker=- trigger=- start=unavailable before-alias=unavailable "
              + "end=unavailable alias=none miss=- canary=- pinCost=- group=- steps=0 waves=0");
+
+/*
+ * The burst token carries the run size the aim was tried on: `burst=1` next to `aim=0x670` is the
+ * two-page run, which is what a campaign needs to read the boot's size off the line that hit.
+ */
+assert.equal(formatAttemptStateLine({...attemptState, burstPages: 2}, 3),
+             formatAttemptStateLine(attemptState, 3) + " burst=2",
+             "the burst count lands after the rung, and only when the arm is on");
+assert.equal(formatAttemptStateLine({...attemptState, burstPages: null}, 3),
+             formatAttemptStateLine(attemptState, 3),
+             "a disarmed run keeps the production shape");
 assert.equal(formatStorageReadProtocol({attempts: 4, replies: 4, sfco: 4, missing: 0, transport: 0}),
              "IPC PROTOCOL: attempts=4 · replies=4 · sfco=4 · missing=0 · transport=0");
 assert.equal(formatStorageReadProtocol({attempts: 2, replies: 1, sfco: 0, missing: 1, transport: 1,
@@ -178,72 +185,6 @@ assert.equal(formatWarmupLine(2, vector(0x4000, 0x3a15c0), vector(0x4000, 0x39f0
              "WARMUP: waves=2 · c3 0x4000→0x4000 · c5 0x3a15c0→0x39f000 · pages=none");
 assert.equal(formatWarmupLine(1, null, null),
              "WARMUP: waves=1 · c3 unavailable→unavailable · c5 unavailable→unavailable · pages=none");
-
-// ----- L3.2: 0x600 slab event and drain result formatting -----
-
-for (const delta of [0x3000, -0x3000]) {
-    assert.equal(isArrayClassSlabSignal(delta), true);
-}
-
-for (const delta of [0, 0x1000, -0x1000, 0x6000, -0x6000, 0x18000, -0x18000, null]) {
-    assert.equal(isArrayClassSlabSignal(delta), false);
-}
-
-assert.deepEqual(getArrayClassDrainProgress([0, -0x3000, 0x1000, 0x3000]), {
-    opens: 4, depth: 1, slabEvents: 2, complete: true, verdict: "complete", candidateChunkIndex: 2
-});
-assert.deepEqual(getArrayClassDrainProgress([-0x3000, 0, 0x3000, -0x3000]), {
-    opens: 3, depth: 0, slabEvents: 2, complete: true, verdict: "complete", candidateChunkIndex: 2
-});
-assert.deepEqual(getArrayClassDrainProgress([0, -0x3000]), {
-    opens: 2, depth: 1, slabEvents: 1, complete: false, verdict: "slab-signal-incomplete", candidateChunkIndex: null
-});
-assert.deepEqual(getArrayClassDrainProgress([0, 0x1000]), {
-    opens: 2, depth: null, slabEvents: 0, complete: false, verdict: "no-slab-signal", candidateChunkIndex: null
-});
-assert.equal(getArrayClassDrainProgress([0, 0, 0x3000, 0, -0x3000, 0]).opens, 5);
-
-// A signal-causing open consumes chunk 1; the next candidate is chunk 2 of that new slab.
-assert.equal(getArrayClassDrainProgress([-0x3000, 0x3000]).candidateChunkIndex, 2);
-
-const failedOpenProgress = getArrayClassDrainProgress([0, -0x1000]);
-assert.deepEqual(resolveDrainOutcome("best-effort", failedOpenProgress, "storage-open-failed"),
-                 {ok: true, verdict: "storage-open-failed", opens: 2});
-assert.deepEqual(resolveDrainOutcome("transient", failedOpenProgress, "storage-open-failed"),
-                 {ok: true, verdict: "storage-open-failed", opens: 2});
-assert.deepEqual(resolveDrainOutcome("transient", failedOpenProgress, "invalid-max-opens"),
-                 {ok: false, verdict: "invalid-max-opens", opens: 2});
-assert.deepEqual(resolveDrainOutcome("strict", failedOpenProgress, "storage-open-failed"),
-                 {ok: false, verdict: "storage-open-failed", opens: 2});
-assert.deepEqual(resolveDrainOutcome("best-effort", getArrayClassDrainProgress([]), "storage-open-failed"),
-                 {ok: true, verdict: "storage-open-failed", opens: 0});
-assert.deepEqual(resolveDrainOutcome("best-effort", getArrayClassDrainProgress([0]), "no-slab-signal"),
-                 {ok: true, verdict: "no-slab-signal", opens: 1});
-assert.deepEqual(resolveDrainOutcome("strict", getArrayClassDrainProgress([0]), "no-slab-signal"),
-                 {ok: false, verdict: "no-slab-signal", opens: 1});
-
-assert.equal(formatDrainSummary({mode: "strict", ok: true, opens: 7, depth: 3, slabEvents: 2,
-    stateBefore: 0x8c000, stateAfter: 0x80000, verdict: "complete", candidateChunkIndex: 2}),
-             "DRAIN: mode=strict · opens=7 · depth=3 · slabs=2 · state=0x8c000→0x80000 · verdict=complete · candidate-chunk=2");
-assert.equal(formatDrainSummary({mode: "strict", ok: false, opens: 4, depth: 1, slabEvents: 1,
-    stateBefore: null, stateAfter: 0x7000, verdict: "slab-signal-incomplete", deltas: ["+0x0", "-0x3000"]}),
-             "DRAIN: mode=strict · opens=4 · depth=1 · slabs=1 · state=unavailable→0x7000 · verdict=slab-signal-incomplete · candidate-chunk=- · deltas=+0x0,-0x3000");
-assert.equal(formatDrainSummary({mode: "best-effort", ok: true, opens: 9, depth: 2, slabEvents: 0,
-    stateBefore: 0x9000, stateAfter: 0x9000, verdict: "storage-open-failed", candidateChunkIndex: null,
-    openError: {transport: 0x1234, result: 0xABCD}}),
-             "DRAIN: mode=best-effort · opens=9 · depth=2 · slabs=0 · state=0x9000→0x9000 · verdict=storage-open-failed · candidate-chunk=- · open-error=transport 0x1234 · cmif 0xabcd");
-assert.equal(formatDrainSummary({mode: "best-effort", ok: true, opens: 0, depth: null, slabEvents: 0,
-    stateBefore: null, stateAfter: null, verdict: "storage-open-failed", candidateChunkIndex: null,
-    openError: {transport: null}}),
-             "DRAIN: mode=best-effort · opens=0 · depth=unavailable · slabs=0 · state=unavailable→unavailable · verdict=storage-open-failed · candidate-chunk=- · open-error=transport unavailable · cmif unavailable");
-assert.equal(formatDrainSummary({}),
-             "DRAIN: mode=unavailable · opens=unavailable · depth=unavailable · slabs=unavailable · state=unavailable→unavailable · verdict=unavailable · candidate-chunk=- · deltas=-");
-assert.equal(formatDrainSummary({mode: "best-effort", ok: true, opens: 7, depth: null, slabEvents: 0,
-    stateBefore: 0x80000, stateAfter: 0x80000, verdict: "storage-open-failed", candidateChunkIndex: null,
-    yielded: 1, openError: {transport: 0, result: 0x328e02}}),
-             "DRAIN: mode=best-effort · opens=7 · depth=unavailable · slabs=0 · state=0x80000→0x80000 · "
-             + "verdict=storage-open-failed · candidate-chunk=- · yielded=1 · "
-             + "open-error=transport 0x0 · cmif 0x328e02");
 
 assert.equal(formatAliasPrefixProbe({found: true, block: 3, scanned: 4, blocks: 10,
     offset: 0x2410, delta: 0xd0, descriptors: 1, bytes: "000040010000000041414141414141410100"}),

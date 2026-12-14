@@ -32,7 +32,7 @@ export function formatHeapCounter(counter) {
 
 /**
  * `state=0x…` for a copy line: the content-cache buffer manager counter after the wave.
- * A missing snapshot adds nothing, so old and failed lines keep their shape.
+ * A missing snapshot adds nothing.
  */
 export function formatStepState(counters) {
     const state = heapCounterAt(counters, 3);
@@ -96,100 +96,6 @@ function slabStep(before, after) {
  * that no `OPEN:` line brackets still moves the absolute value, so it stays measurable by
  * difference. A snapshot without counter 3 adds no `state=` field rather than `unavailable`.
  */
-export function isArrayClassSlabSignal(delta) {
-    return Number.isFinite(delta) && Math.abs(delta) === 0x3000;
-}
-
-/**
- * Track depth and stop position from observed counter-3 deltas. Non-slab opens do not break
- * the event sequence; depth is the number of opens before the first signal.
- */
-export function getArrayClassDrainProgress(deltas) {
-    let depth = null;
-    let slabEvents = 0;
-
-    for (let index = 0; index < deltas.length; index++) {
-        if (!isArrayClassSlabSignal(deltas[index])) {
-            continue;
-        }
-
-        slabEvents++;
-
-        if (depth === null) {
-            depth = index;
-        }
-
-        if (slabEvents === 2) {
-            return {opens: index + 1, depth, slabEvents, complete: true, verdict: "complete",
-                candidateChunkIndex: 2};
-        }
-    }
-
-    const verdict = slabEvents === 0 ? "no-slab-signal" : "slab-signal-incomplete";
-
-    return {opens: deltas.length, depth, slabEvents, complete: false, verdict, candidateChunkIndex: null};
-}
-
-/** Resolve whether a drain failure blocks its caller under the selected mode. */
-export function resolveDrainOutcome(mode, progress, failure) {
-    if (progress?.complete) {
-        return {ok: true, verdict: "complete", opens: progress.opens};
-    }
-
-    const verdict = failure || progress?.verdict || "unavailable";
-    const toleratedFailures = [
-        "storage-open-failed",
-        "counter-unavailable",
-        "no-slab-signal",
-        "slab-signal-incomplete"
-    ];
-
-    const opens = Number.isInteger(progress?.opens) ? progress.opens : 0;
-
-    return {ok: (mode === "best-effort" || mode === "transient" || mode === "held") && toleratedFailures.includes(verdict), verdict, opens};
-}
-
-function formatDrainCode(value) {
-    if (value === null || value === undefined || !Number.isFinite(Number(value))) {
-        return "unavailable";
-    }
-
-    return "0x" + (Number(value) >>> 0).toString(16);
-}
-
-/** Format the final diagnostic line for an exploratory array-class drain. */
-export function formatDrainSummary(result) {
-    const stateBefore = formatHeapCounter(result?.stateBefore);
-    const stateAfter = formatHeapCounter(result?.stateAfter);
-    const fields = [
-        "DRAIN: mode=" + (result?.mode || "unavailable"),
-        "opens=" + (Number.isFinite(result?.opens) ? result.opens : "unavailable"),
-        "depth=" + (Number.isFinite(result?.depth) ? result.depth : "unavailable"),
-        "slabs=" + (Number.isFinite(result?.slabEvents) ? result.slabEvents : "unavailable"),
-        "state=" + stateBefore + "→" + stateAfter,
-        "verdict=" + (result?.verdict || "unavailable"),
-        "candidate-chunk=" + (Number.isInteger(result?.candidateChunkIndex)
-            ? result.candidateChunkIndex : "-")
-    ];
-
-    if (Number.isInteger(result?.yielded) && result.yielded > 0) {
-        fields.push("yielded=" + result.yielded);
-    }
-
-    if (result?.openError) {
-        fields.push("open-error=transport " + formatDrainCode(result.openError.transport) +
-            " · cmif " + formatDrainCode(result.openError.result));
-    }
-
-    if (result?.ok !== true) {
-        const deltas = Array.isArray(result?.deltas) && result.deltas.length
-            ? result.deltas.join(",") : "-";
-        fields.push("deltas=" + deltas);
-    }
-
-    return fields.join(" · ");
-}
-
 export function formatOpenFootprint(before, after) {
     const pages = counterDelta(before, after, 3);
     const bytes = counterDelta(before, after, 5);
@@ -286,15 +192,10 @@ function formatDoseSuffix(dose) {
 }
 
 /**
- * What a pin wave's own timing measured, printed on the wave that produced it.
- *
- * The `Pin:` summary reports the last pin wave only, so a run whose earlier waves were
- * rejected lost their window and their round trips. Those figures are already computed: the
- * window says whether the pin fit inside the canary span, and the three W9 probes give the
- * pin's own IPC duration, which is the quantity a port has to compare with the reference.
- *
- * Pin waves only: a copy or warm-up wave creates nothing, so it has no window to report and
- * its line stays as short as it was.
+ * What a pin wave's own timing measured, printed on the wave that produced it: whether the pin
+ * fit inside the canary span, and the three W9 probes that give the pin's own IPC duration, the
+ * quantity a port compares with the reference. Pin waves only; a copy or warm-up wave has no
+ * window to report.
  */
 function formatPinWaveWitness(result) {
     const pin = result?.pinDiagnostics;
@@ -345,18 +246,15 @@ function formatPinWaveWitness(result) {
 /**
  * One line per analysed wave, carrying the four counter snapshots the wave took anyway.
  * `b -> h` isolates the 59-reservation group, `h -> p` the pin and the concurrent churn,
- * `p -> a` the release: that chain is what a heap-grooming solver needs, and reading it
- * costs nothing because `analyzeWave` already captured it.
+ * `p -> a` the release.
  */
 export function formatWaveStateLine(stepLabel, waveIndex, accepted, rejections, counterVector, outcome) {
     let gate = "accepted";
 
     if (!accepted) {
         /*
-         * Print every gate that failed, not the first three. `pin-window` and `pin-1st` sit
-         * at the end of the `checkWindow` key order, so a truncated list hid exactly the two
-         * verdicts a pin wave turns on, and a wave rejected on four gates read like a wave
-         * rejected on three.
+         * Print every gate that failed: `pin-window` and `pin-1st` sit at the end of the
+         * `checkWindow` key order, so a short list would hide the two verdicts a pin wave turns on.
          */
         const keys = (rejections || []).slice(0, 12);
         gate = keys.length ? keys.join(",") : "rejected";
@@ -370,9 +268,8 @@ export function formatWaveStateLine(stepLabel, waveIndex, accepted, rejections, 
 
     /*
      * Counters 3, 4 and 9 all report the buffer manager, the heap that holds the 0x301 path
-     * buffers and therefore the 0x330 slabs; only 3 was printed, so a step visible in 4 or 9
-     * never reached the log. The four snapshots are already captured, so the extra fields cost
-     * no IPC and no heap, only bytes.
+     * buffers and therefore the 0x330 slabs. The four snapshots are already captured, so the
+     * extra fields cost no IPC and no heap, only bytes.
      */
     return "WAVE STATE: step=" + stepLabel + " wave=" + waveIndex + " gate=" + gate + extra +
         " c3=" + formatWaveCounters(counterVector, 3) +
@@ -443,7 +340,43 @@ export function formatAttemptStateLine(attemptState, attemptNumber) {
         " group=" + groupDelta +
         " steps=" + (attemptState.aliasStepsCompleted || 0) +
         " waves=" + (attemptState.attemptWaves || 0) +
-        formatShotRungSuffix(attemptState.shotRung);
+        formatShotRungSuffix(attemptState.shotRung) +
+        formatBurstSuffix(attemptState.burstPages) +
+        formatReplaySuffix(attemptState.replayIndex, attemptState.replayTotal);
+}
+
+/**
+ * The class-2 pages this attempt held, when the burst arm is on.
+ *
+ * It goes next to the rung because it is the other half of the same question: the rung names the
+ * aim and the burst names the run size that aim was tried on. A campaign reads the pair off the
+ * line that read `alias=aliased` and gets the boot's own run size without any extra instrument.
+ *
+ * Omitted when the field is missing, which is every run with the arm disarmed, so the line of a
+ * production attempt keeps its shape.
+ */
+function formatBurstSuffix(burstPages) {
+    if (!Number.isSafeInteger(burstPages) || burstPages < 0) {
+        return "";
+    }
+
+    return " burst=" + burstPages;
+}
+
+/**
+ * Which replay this attempt is, when the loop repeated a configuration whose shot aliased.
+ *
+ * The token is the only proof in the log that two attempts shared one configuration on purpose:
+ * the rung and the burst alone read the same on a replay and on a sweep entry that happens to
+ * land on the same values. Omitted on every normal attempt, so production lines keep their shape.
+ */
+function formatReplaySuffix(replayIndex, replayTotal) {
+    if (!Number.isSafeInteger(replayIndex) || replayIndex <= 0 ||
+        !Number.isSafeInteger(replayTotal) || replayTotal <= 0) {
+        return "";
+    }
+
+    return " replay=" + replayIndex + "/" + replayTotal;
 }
 
 /**
@@ -566,48 +499,6 @@ export function formatCode(value) {
     return "0x" + (Number(value) >>> 0).toString(16).padStart(8, "0");
 }
 
-/**
- * One line for a cache groom: the fill and invalidate deltas, or the first failure.
- * A skipped groom returns null, so the caller can log unconditionally.
- */
-export function formatGroomMessage(result) {
-    if (!result || result.skipped) {
-        return null;
-    }
-
-    if (!result.ok && result.error === "fill-failed") {
-        const total = result.requested ?? (result.plan ? result.plan.count : 0);
-
-        return "GROOM: fill failed at block " + (result.block + 1) + "/" + total +
-            " error=" + formatCode(result.result) +
-            " · handle-closed=1 · continuing without the groom";
-    }
-
-    if (!result.ok) {
-        return "GROOM: " + result.error +
-            " result=" + formatCode(result.result) +
-            " · handle-closed=1 · continuing without the groom";
-    }
-
-    const plan = result.plan;
-    const before = result.before;
-    const afterFill = result.afterFill;
-    const afterInvalidate = result.afterInvalidate;
-    const invalidation = result.invalidation || {};
-
-    return "GROOM: blocks=" + (result.requested ?? plan.count) + "/" + plan.count +
-        " · size=" + formatHeapCounter(plan.range.size) +
-        " · fill c3=" + formatHeapCounter(heapCounterAt(before, 3)) +
-        "→" + formatHeapCounter(heapCounterAt(afterFill, 3)) +
-        " c5=" + formatHeapCounter(heapCounterAt(before, 5)) +
-        "→" + formatHeapCounter(heapCounterAt(afterFill, 5)) +
-        " · invalidate c3=" + formatHeapCounter(heapCounterAt(afterFill, 3)) +
-        "→" + formatHeapCounter(heapCounterAt(afterInvalidate, 3)) +
-        " result=" + formatCode(invalidation.error) +
-        " transport=" + formatCode(invalidation.transport) +
-        " · handle-closed=1";
-}
-
 function seconds(ms) {
     return (ms / 1000).toFixed(1) + "s";
 }
@@ -642,23 +533,29 @@ function hasCompleteRootTiming(profile) {
 }
 
 /**
- * Root-stage split, measured by the identity helper and accumulated in the timing profile:
- * the chunk-buffer clears, the aliased IStorage::Read calls, the in-buffer scans, and the
- * domain-table lookup. The stage total alone cannot say whether a slow scan comes from the
- * reads or from the scanning, and that split decides where any future speed-up belongs.
- * Empty when the profile never collected the pieces.
+ * Root-stage split, measured by the identity helper and accumulated in the timing profile: the
+ * chunk-buffer clears, the aliased IStorage::Read calls, the in-buffer scans, and the domain-table
+ * lookup. The split decides whether a slow stage comes from the reads or from the scanning. Empty
+ * when the profile never collected the pieces.
  */
 function formatRootTimingSplit(profile) {
     if (!hasCompleteRootTiming(profile)) {
         return "";
     }
 
+    const path = profile.rootCapturePath ? " path=" + profile.rootCapturePath : "";
+    const measured = Number.isFinite(profile.rootTailMs) || Number.isFinite(profile.rootViewMs);
+    const phases = measured
+        ? " · phases tail=" + seconds(profile.rootTailMs || 0) + " view=" + seconds(profile.rootViewMs || 0)
+        : "";
+
     return " · split clear=" + seconds(profile.rootClear) +
         " read=" + seconds(profile.rootRead) +
         " scan=" + seconds(profile.rootScan) +
         " lookup=" + seconds(profile.rootLookup) +
         " · chunks=" + profile.rootChunksRead +
-        " · reads=" + profile.rootWordReads;
+        " · reads=" + profile.rootWordReads +
+        path + phases;
 }
 
 /** One verbose line per measured address-qualification stage. */
@@ -735,12 +632,171 @@ export function formatAddressResults(address, elapsedMs) {
 
 // ----- Alias result -----
 
-/** Full copy-wave summary for a single alias installation. */
+/**
+ * The one line normal mode prints for the cache installation. A successful copy plan proves
+ * only that its gates passed, not that the alias exists: the readback is that proof, so this
+ * formatter stays silent on `aliasInstalled` and lets the readback verdict speak. The rejected
+ * form names the reason without the per-step histogram, which stays on the verbose line.
+ */
+export function formatAliasInstallResult(alias) {
+    if (alias?.aliasInstalled) {
+        return "";
+    }
+
+    const stepsExpected = Number.isInteger(alias?.copyStepsExpected)
+        ? alias.copyStepsExpected
+        : 7;
+    const stepsCompleted = alias?.copyStepsCompleted || 0;
+    const waves = alias?.copyWavesTotal || 0;
+    const reason = (alias?.copyFailureReason || "unknown").replace(/-/g, " ");
+
+    return "Cache alias rejected · " + stepsCompleted + "/" + stepsExpected +
+        " steps · " + waves + " total copy waves · reason=" + reason + ".";
+}
+
+/**
+ * The normal-mode line for the class-page burst phase.
+ *
+ * A burst that reached its target is the geometry the copy plan assumes. A target of zero means
+ * the arm asked for no page at all. A partial alignment already printed its own refusal and
+ * alignment count, so this summary stays silent instead of claiming a success it cannot describe.
+ * The pages are released before a rejected alias returns, so the line reports how many the burst
+ * aligned rather than claiming they are still held.
+ */
+export function formatClassPageBurstSummary(target, held) {
+    if (!Number.isInteger(target) || target <= 0) {
+        return "CLASS PAGE: target=0 · no burst requested.";
+    }
+
+    if (!Number.isInteger(held) || held !== target) {
+        return "";
+    }
+
+    return "CLASS PAGE: burst aligned · pages=" + held + ".";
+}
+
+/** The normal readback verdict, phrased as a result rather than an internal state. */
+export function formatAliasReadbackVerdict(readback) {
+    const state = readback?.state;
+
+    if (state === "aliased") {
+        return "CACHE ALIAS CONFIRMED: READBACK MATCHED THE COPIED DATA.";
+    }
+
+    if (state === "original") {
+        return "Cache alias not confirmed: readback matched the original data.";
+    }
+
+    if (state === "displaced") {
+        return "Cache alias readback=displaced";
+    }
+
+    return "Cache alias readback=failed";
+}
+
+/**
+ * One aggregate line for a run that ended on a failed attempt. Success and a user stop return an
+ * empty string, so the caller can emit the line unconditionally after the loop; the same applies
+ * when there is no attempt to summarize.
+ *
+ * @param {object} runTotals Counters accumulated over the run (`aliasAttempts`, `aliasConfirmed`,
+ *     `aliasOriginal`, `aliasDisplaced`, `aliasReadbackFailed`, `addressAttempts`, `addressQualified`,
+ *     `pidPromotionVerified`).
+ * @param {object} lastAttempt Attempt state of the last `runTrackedAttempt`, or null.
+ * @param {number} attempts Number of attempts the loop ran.
+ * @returns {string} The summary line, or an empty string.
+ */
+export function formatRunFailureSummary(runTotals, lastAttempt, attempts) {
+    if (!lastAttempt || lastAttempt.permissionProven === true || lastAttempt.stoppedByUser === true) {
+        return "";
+    }
+
+    const totals = runTotals || {};
+    const attemptCount = Number.isSafeInteger(attempts) && attempts > 0
+        ? attempts
+        : Number(totals.aliasAttempts) || 0;
+    const readbacks = [];
+
+    if (totals.aliasConfirmed) {
+        readbacks.push("aliased=" + totals.aliasConfirmed);
+    }
+
+    if (totals.aliasOriginal) {
+        readbacks.push("original=" + totals.aliasOriginal);
+    }
+
+    if (totals.aliasDisplaced) {
+        readbacks.push("displaced=" + totals.aliasDisplaced);
+    }
+
+    if (totals.aliasReadbackFailed) {
+        readbacks.push("failed=" + totals.aliasReadbackFailed);
+    }
+
+    /*
+     * A copy phase that ran without a verdict stopped before the readback; a phase that never
+     * ran did not reach it. The distinction keeps "no readback" from reading as a hit.
+     */
+    let readbackSummary;
+
+    if (readbacks.length) {
+        readbackSummary = readbacks.join(" ");
+    } else if (lastAttempt.aliasAttempted === true) {
+        readbackSummary = "not completed";
+    } else {
+        readbackSummary = "not reached";
+    }
+
+    /*
+     * The address verdict spans every attempt, not just the last one: an earlier attempt can
+     * qualify the plan while the final one fails before reaching the stage again. The reason
+     * suffix only makes sense when the last attempt is the check it describes.
+     */
+    const addressAttempts = Number(totals.addressAttempts) || 0;
+    const addressQualified = Number(totals.addressQualified) || 0;
+    let addressSummary;
+
+    if (addressAttempts === 0) {
+        addressSummary = "not reached";
+    } else {
+        let reasonSuffix = "";
+
+        if (lastAttempt.addressAttempted === true && lastAttempt.addressQualified !== true &&
+            lastAttempt.addressFailureReason) {
+            reasonSuffix = " (" + String(lastAttempt.addressFailureReason).replace(/-/g, " ") + ")";
+        }
+
+        const checks = addressQualified + "/" + addressAttempts + " checks";
+
+        if (addressQualified > 0) {
+            addressSummary = "verified in " + checks + reasonSuffix;
+        } else {
+            addressSummary = "not verified in " + checks + reasonSuffix;
+        }
+    }
+
+    let summary = "Run failed after " + attemptCount + " attempts · alias readbacks: " +
+        readbackSummary + " · memory address: " + addressSummary;
+
+    if ((Number(totals.pidPromotionVerified) || 0) > 0) {
+        summary += " · PID promotion verified, user storage access not verified";
+    }
+
+    return summary + ".";
+}
+
+/**
+ * Full copy-wave summary for a single alias installation, printed only in verbose mode.
+ *
+ * The label names what the copy plan proved: its steps completed. It cannot claim an alias before
+ * the readback, so both the accepted and the rejected form say "copy plan" instead. The accepted
+ * prefix stays compatible with tools/analyse-runs.mjs.
+ */
 export function formatAliasResult(alias) {
     const stepsExpected = alias.copyStepsExpected || 7;
 
     if (alias.aliasInstalled) {
-        return "Cache alias installed · " + alias.copyStepsCompleted + "/" + stepsExpected +
+        return "Cache copy plan complete · " + alias.copyStepsCompleted + "/" + stepsExpected +
             " steps · " + alias.copyWavesTotal + " total copy waves.";
     }
 
@@ -758,7 +814,7 @@ export function formatAliasResult(alias) {
         step.step + " (" + step.reason.replace(/-/g, " ") + ", " + step.attempts + " tries)")
         .join(",") || "none";
 
-    return "Cache alias rejected · " + alias.copyStepsCompleted + "/" + stepsExpected +
+    return "Cache copy plan rejected · " + alias.copyStepsCompleted + "/" + stepsExpected +
         " steps · " + alias.copyWavesTotal + " total copy waves · workers=" +
         (alias.workerStateSafe ? "safe" : "unsafe") + " · most frequent rejection=" + dominantFailure.replace(/-/g, " ") +
         " · frequent failures=" + reasons + " · failed steps=" + failedSteps + ".";
@@ -889,22 +945,35 @@ function getPromotionRestoreStatus(promotion) {
     return "failed";
 }
 
+/** PID summary line normal mode prints, separate from the User storage test. */
+export function formatPromotionPidSummary(outcome, promotionAttempted) {
+    if (outcome?.promoted) {
+        return "PID fields: verified.";
+    }
+
+    if (!promotionAttempted) {
+        return "PID fields: not verified (promotion not attempted).";
+    }
+
+    return "PID fields: not verified.";
+}
+
+/** User storage test result: passed, failed, or not run. */
+export function formatPromotionUserTestSummary(outcome, promotionAttempted) {
+    if (!promotionAttempted || !outcome?.promoted) {
+        return "User storage test: not run.";
+    }
+
+    if (outcome?.userStorageTestPassed) {
+        return "User storage test: passed.";
+    }
+
+    return "User storage test: failed.";
+}
+
 /** Promotion report: PID state, User access, the directory listing and the restore state. */
 export function formatPromotionResult(promotion, address, handles) {
     const outcome = promotion.promotionOutcome;
-
-    if (outcome?.prePromotionMode) {
-        const checkStatus = outcome.prePromotionVerified ? "passed" : "incomplete";
-        const identityStatus = promotion.promotionRestored ? "verified" : "unverified";
-        let message = "Pre-promotion checks " + checkStatus +
-            "; PID writes=none; User access=untested; identity snapshot=" + identityStatus;
-
-        if (outcome.error) {
-            message += "; reason=" + outcome.error;
-        }
-
-        return message;
-    }
 
     const pidStatus = getPromotionPidStatus(promotion, outcome);
     const userFsStatus = getPromotionUserFsStatus(promotion, outcome);

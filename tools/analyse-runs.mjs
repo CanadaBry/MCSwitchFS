@@ -23,6 +23,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import {pathToFileURL} from "node:url";
 import {ROOT} from "./bundle.mjs";
 import {createFspIdentityConfig} from "../src/core/config.mjs";
 
@@ -34,6 +35,9 @@ const MARKER_DESCRIPTOR_STRIDE = 0x90;
 const MARKER_BAND_SLOTS = 10;
 const LINE = /^\[(\d{2}):(\d{2}):(\d{2})\.(\d{3})\]\s?(.*)$/;
 const FILE_STAMP = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})Z\.log$/;
+const ALIAS_INSTALL_LINE = /^(?:Cache copy plan complete|Cache alias installed) · (\d+)\/(\d+) steps · (\d+) total copy waves/;
+const ALIAS_CONFIRMED_LINE = /^CACHE ALIAS CONFIRMED: READBACK MATCHED THE COPIED DATA\.$/i;
+const ALIAS_ORIGINAL_LINE = /^Cache alias not confirmed: readback matched the original data\.$/i;
 
 // ----- Parsing -----
 
@@ -181,19 +185,28 @@ function parseCounterVector(text) {
     return fields.length >= 6 && fields.every(Number.isFinite) ? fields : null;
 }
 
-function parseReadback(message) {
-    const head = /^Cache alias readback=(\w+)(.*)$/.exec(message);
+export function parseReadback(message) {
+    const head = /^Cache alias readback=(\w+)(.*)$/i.exec(message);
+    let verdict;
+    let details = "";
 
-    if (!head) {
+    if (head) {
+        verdict = head[1].toLowerCase();
+        details = head[2];
+    } else if (ALIAS_CONFIRMED_LINE.test(message)) {
+        verdict = "aliased";
+    } else if (ALIAS_ORIGINAL_LINE.test(message)) {
+        verdict = "original";
+    } else {
         return null;
     }
 
-    const bytes = /bytes=([0-9a-f]+)/.exec(head[2]);
+    const bytes = /bytes=([0-9a-f]+)/i.exec(details);
 
     return {
-        verdict: head[1],
+        verdict: verdict,
         hex: bytes ? bytes[1] : null,
-        slots: parseSlots(head[2])
+        slots: parseSlots(details)
     };
 }
 
@@ -233,6 +246,25 @@ function parseOpenTrace(message) {
         /* The field was spelled `slab=` before 2026-12-02; accept both so the older logs
          * keep their page-step column. */
         pages: pairs.pages || pairs.slab || "-"
+    };
+}
+
+/**
+ * Parse the copy-plan summary the alias phase prints. The verbose line was renamed from
+ * "Cache alias installed" to "Cache copy plan complete" because the plan alone does not prove
+ * the alias. Archived logs keep the old prefix, and both must feed the copy-wave cost.
+ */
+export function parseAliasInstallLine(message) {
+    const match = ALIAS_INSTALL_LINE.exec(String(message));
+
+    if (!match) {
+        return null;
+    }
+
+    return {
+        steps: Number(match[1]),
+        of: Number(match[2]),
+        waves: Number(match[3])
     };
 }
 
@@ -385,14 +417,10 @@ function applyLine(run, attempt, message) {
         return;
     }
 
-    const installed = /^Cache alias installed · (\d+)\/(\d+) steps · (\d+) total copy waves/.exec(message);
+    const installed = parseAliasInstallLine(message);
 
     if (installed) {
-        attempt.installed = {
-            steps: Number(installed[1]),
-            of: Number(installed[2]),
-            waves: Number(installed[3])
-        };
+        attempt.installed = installed;
 
         return;
     }
@@ -953,4 +981,7 @@ function main() {
     return 0;
 }
 
-process.exitCode = main();
+/* Importing this file from a host test must not read logs or print a report. */
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+    process.exitCode = main();
+}

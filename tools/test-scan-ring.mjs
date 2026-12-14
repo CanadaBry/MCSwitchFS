@@ -59,8 +59,52 @@ globalThis.__CIVSWITCH_CORE_API__ = {
     read64
 };
 
-const {recordRootDomainCandidate, scanRootDomainChunkPrefiltered} =
+const {recordRootDomainCandidate, scanRootDomainChunkPrefiltered, scanRootDomainChunkFromView,
+    isWordEqual, isZeroWord, u32Low} =
     await import(new URL("../src/core/helpers/scan.mjs", import.meta.url).href);
+
+// ----- 32-bit half comparison -----
+
+/*
+ * The retained-array and retained-owner predicates compare qwords as two 32-bit halves,
+ * because a BigInt rebuild per candidate cost 9.7 ms per chunk. readU64LE stays the
+ * reference: the two must take the same decision on the same bytes, so a transposed half
+ * or a lost sign bit fails here instead of silently changing which records the scan keeps.
+ */
+let seed = 0x5EED;
+
+function nextByte() {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return (seed >>> 16) & 0xFF;
+}
+
+const halfProbe = new Uint8Array(64);
+
+for (let round = 0; round < 256; round++) {
+    for (let index = 0; index < halfProbe.length; index++) {
+        if (round % 4 === 0) {
+            halfProbe[index] = 0;
+        } else if (round % 4 === 1) {
+            halfProbe[index] = 0xFF;
+        } else if (round % 4 === 2) {
+            halfProbe[index] = index % 8 === 3 ? 0x80 : nextByte();
+        } else {
+            halfProbe[index] = nextByte();
+        }
+    }
+
+    for (const offset of [0, 8, 16, 24, 32, 56]) {
+        const qword = AnalysisBytes.readU64LE(halfProbe, offset);
+        const low = Number(qword & 0xFFFFFFFFn);
+        const high = Number(qword >> 32n);
+
+        assert.equal(u32Low(halfProbe, offset), low, "low half matches the qword");
+        assert.equal(u32Low(halfProbe, offset + 4), high, "high half matches the qword");
+        assert.ok(isWordEqual(halfProbe, offset, low, high), "both halves equal the qword");
+        assert.ok(!isWordEqual(halfProbe, offset, low, high ^ 1), "a flipped high half misses");
+        assert.equal(isZeroWord(halfProbe, offset), qword === 0n, "zero test matches the qword");
+    }
+}
 
 // ----- Synthetic chunk -----
 
@@ -283,6 +327,32 @@ assert.equal(realNativeReads, real.reads + conditionalReads,
 assert.equal(reference.hotReads - real.reads, ownerOffsets,
              "the ring must save one read per reusable owner word");
 
+// ----- The view pass must decide exactly what the native pass decides -----
+
+/*
+ * The payload can point one of its own Uint32Array at the capture buffer and index it,
+ * which removes one read64 per offset (PLAT-10). That pass is a second implementation
+ * of the same decisions, so it is held to the same result: same candidates, same owner
+ * and array records, and strictly fewer native reads.
+ */
+const viewInput = buildInput();
+viewInput.words = new Uint32Array(chunk.buffer);
+const viewCollected = collect(viewInput);
+nativeReads = 0;
+const fromView = scanRootDomainChunkFromView(viewInput);
+const viewNativeReads = nativeReads;
+
+assert.deepEqual(fingerprint(fromView.candidates), fingerprint(real.candidates),
+                 "the view pass finds different candidates than the native pass");
+assert.deepEqual(viewCollected.owners.slice().sort(), collected.owners.slice().sort(),
+                 "the view pass finds different owner records");
+assert.deepEqual(viewCollected.arrays.slice().sort(), collected.arrays.slice().sort(),
+                 "the view pass finds different array records");
+assert.ok(viewNativeReads < realNativeReads,
+          "the view pass must read less than the native pass (" + viewNativeReads +
+          " vs " + realNativeReads + ")");
+
 console.log("  ok    scan ring: " + real.reads + " hot reads vs " + reference.hotReads +
             " before, " + real.candidates.length + " candidates, " +
-            collected.owners.length + " owner(s), " + collected.arrays.length + " array(s)");
+            collected.owners.length + " owner(s), " + collected.arrays.length + " array(s)" +
+            "; view pass " + viewNativeReads + " native reads vs " + realNativeReads);

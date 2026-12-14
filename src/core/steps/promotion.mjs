@@ -53,7 +53,7 @@ export async function runPromotionStep(input) {
             readFsAddressBytes: helpers.readFsAddressBytes
         });
         addressCopy = promotionOutcome.addressCopy || addressCopy;
-        promotionAttempted = config.BENCH_STOP_AFTER !== "pre-promotion";
+        promotionAttempted = true;
 
         if (addressCopy && addressCopy.workerStateSafe === false) {
             workerStateSafe = false;
@@ -77,30 +77,18 @@ export async function runPromotionStep(input) {
 }
 
 /**
- * S20: write PID 1 into the verified identity objects, then prove the new rights
- * by opening and listing User content storage.
+ * S20: write PID 1 into the verified identity objects, then prove the new rights by opening and
+ * listing User content storage.
  *
- * The transaction re-validates identity snapshots, installs the retained endpoint,
- * writes and verifies PID 1, proves User storage access, then runs dependent stages.
- * Pre-promotion diagnostic mode returns after endpoint freshness; its `finally`
- * still verifies the original snapshots and provides the endpoint retirement callback.
- *
- * A throw anywhere above lands in the cleanup. That cleanup closes the User
- * filesystem, then either restores the original PID values or records that the
- * promoted endpoint stays active. This transaction owns the file-system objects,
- * so their handles are declared before the try block and released in the finally.
- *
- * The helpers below share `addressCopy`, `activePlan`, `retainedEndpoint` and
- * `outcome` through the closure. They read the same state the phases write, which
- * is why they live inside this function instead of at module level.
- *
- * @returns {object} Promotion, verification, restoration and retained-endpoint state.
+ * The transaction re-validates identity snapshots, installs the retained endpoint, writes and
+ * verifies PID 1, proves User storage access, then runs dependent stages. A throw anywhere lands
+ * in the cleanup, which closes the User filesystem and either restores the original PID values or
+ * records that the promoted endpoint stays active.
  */
 export async function runPromotionAndUserStorageProbe(input) {
     const {config, addressPlan, domainSession, candidateHandle, helpers,
         verifiedIdentityTargets, readFsAddressBytes} = input;
     const CONTROL_SIZE = config.CONTROL_SIZE;
-    // Cache state, identity snapshots, the result and the reusable I/O buffers are all shared with the helpers below.
     let addressCopy = input.addressCopy;
     let activePlan = addressPlan;
     let retainedEndpoint = null;
@@ -108,7 +96,6 @@ export async function runPromotionAndUserStorageProbe(input) {
     let retainedEndpointReady = false;
     const outcome = {promoted: false, openedUserFs: false,
         listedUserRoot: false, restored: false, listCount: 0,
-        prePromotionMode: config.BENCH_STOP_AFTER === "pre-promotion",
         downstreamStarted: false, downstreamCompleted: false,
         promotionRetained: false, contentFsHandleClosed: true,
         contentFsDomainObjectClosed: true};
@@ -742,12 +729,6 @@ export async function runPromotionAndUserStorageProbe(input) {
             }
         }
 
-        if (config.BENCH_STOP_AFTER === "pre-promotion") {
-            /* Returning runs the finalizer, but skips every phase that follows endpoint freshness. */
-            outcome.prePromotionEndpointVerified = true;
-            return outcome;
-        }
-
         // ----- Phase 3: Write the promoted PID values -----
         for (let wi = 0; wi < fields.length; wi++) {
             const target = fields[wi];
@@ -1087,15 +1068,6 @@ export async function runPromotionAndUserStorageProbe(input) {
             outcome.retainedEndpointActive = retainedEndpointReady;
         }
 
-        if (outcome.prePromotionMode) {
-            outcome.prePromotionVerified = outcome.prePromotionEndpointVerified === true &&
-                outcome.restored;
-            outcome.addressCopy = addressCopy;
-
-            if (retainedEndpointReady && outcome.restored) {
-                outcome.retireRetainedEndpoint = retireRetainedEndpoint;
-            }
-        }
     }
 
     outcome.addressCopy = addressCopy;

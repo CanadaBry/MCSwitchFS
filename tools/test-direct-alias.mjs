@@ -21,6 +21,7 @@ let patchedHandles = [];
 let candidateReadHex = "";
 let releasedGroups = 0;
 let analyzeWaveExpected = [];
+let waveVerdicts = [];
 
 const CROSS_BUF = 0x1000n;
 
@@ -182,7 +183,7 @@ const helpers = {
                 preReleaseUsed: 0x3000,
                 rejections: [],
                 shapeMissing: [],
-                window: true
+                window: waveVerdicts.length ? waveVerdicts.shift() : true
             };
         }
 
@@ -221,7 +222,9 @@ function resetRun(scenario, options = {}) {
     waveRoleHistory = [];
     patchedHandles = [];
     releasedGroups = 0;
+    reservationGroupOpens = 0;
     analyzeWaveExpected = [];
+    waveVerdicts = options.waveVerdicts || [];
 }
 
 async function runDirectAlias(scenario) {

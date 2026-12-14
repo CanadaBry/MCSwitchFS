@@ -29,8 +29,7 @@ import {
 } from "./metadata-discovery.mjs";
 
 import {
-    findCacheAliasPrefix,
-    firstDigestMismatch
+    findCacheAliasPrefix
 } from "./alias-probe.mjs";
 
 import {
@@ -91,7 +90,6 @@ export function createFspIdentityHelpers(options = {}) {
         inspectCandidateCacheAlias,
         inspectStorageAliasCrossRead,
         findCacheAliasPrefix,
-        firstDigestMismatch,
         installAddressHeader,
         qualifyCacheBucketPeriod,
         buildPlans,

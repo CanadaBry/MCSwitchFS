@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {createFspIdentityConfig, deriveMarkerOffset, shouldStopOnDrift}
+import {createFspIdentityConfig, deriveMarkerOffset}
     from "../src/core/config.mjs";
 
 let activeCapture = null;
@@ -8,13 +8,22 @@ globalThis.__CIVSWITCH_CORE_API__ = {
     write8(address, value) {
         activeCapture.bytes.set(address, Number(value));
     },
+    /* The payload writer emits 64-bit words; split them back so the capture stays byte-keyed. */
+    write64(address, value) {
+        const word = BigInt(value);
+
+        for (let i = 0; i < 8; i++) {
+            activeCapture.bytes.set(address + BigInt(i),
+                                    Number((word >> BigInt(i * 8)) & 0xFFn));
+        }
+    },
     writeXDesc(request, mode, buffer, length) {
         activeCapture.descriptors.push({request, mode, buffer, length});
     }
 };
 
 const {configurePayload} = await import("../src/core/helpers/wave.mjs");
-const baseConfig = createFspIdentityConfig({pathSparePhase: "base"});
+const baseConfig = {...createFspIdentityConfig(), SPARE_PATH_ROLES: null};
 const triggerBuf = 0x100000n;
 const fragmentBufs = [0x200000n, 0x210000n, 0x220000n, 0x230000n];
 const REQ = Array.from({length: 13}, (_, index) => 0x300000n + BigInt(index * 0x10000));
@@ -41,21 +50,6 @@ assert.equal(baseConfig.PAYLOAD_BYTES % baseConfig.SLOT_SIZE, 0,
 assert.ok(baseConfig.PAYLOAD_BYTES <= MAXIMUM_PAYLOAD_BYTES,
           "a fixed length cannot exceed the transport pieces");
 assert.equal(baseConfig.MARKER_OFFSET, 0x2340);
-
-/*
- * The drift valve. `displaced` is the only readback that proves the marker landed inside the
- * array, so it is the only one that ends the session; `original` stays a miss the ladder
- * absorbs, and the flag can turn the valve off for a calibration sweep.
- */
-assert.equal(shouldStopOnDrift("displaced", baseConfig), true,
-             "a displaced readback stops the session");
-assert.equal(shouldStopOnDrift("original", baseConfig), false,
-             "a short landing stays a miss");
-assert.equal(shouldStopOnDrift("aliased", baseConfig), false,
-             "a hit never stops anything");
-assert.equal(shouldStopOnDrift("displaced", {...baseConfig,
-    STOP_ON_DISPLACED_READBACK: false}), false,
-             "the valve can be disarmed for a sweep");
 
 for (const armed of baseConfig.MARKER_OFFSET_SCHEDULE) {
     assert.ok(Number.isSafeInteger(armed), "scheduled marker is not an integer");

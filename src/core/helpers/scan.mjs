@@ -1,5 +1,5 @@
 import coreRuntime from "../runtime.mjs";
-import {verboseLog} from "../logger.mjs";
+import {isVerboseLogging, verboseLog} from "../logger.mjs";
 import {hasByteDifferentFast, isSafeCacheTailOrCleanEntries, readFsAddressBytes} from "./util.mjs";
 
 const {
@@ -15,7 +15,8 @@ const {
     openDomainSession,
     read32,
     read64,
-    read8
+    read8,
+    write64
 } = coreRuntime;
 
 // ----- Root identity inspection -----
@@ -47,9 +48,16 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
     var retainedOwnerSeen = Object.create(null);
     var retainedHeader0 = AnalysisBytes.readU64LE(addressPlan.bytes, 0);
     var retainedHeader1 = AnalysisBytes.readU64LE(addressPlan.bytes, 8);
+    var retainedHeader0Low = Number(retainedHeader0 & 0xFFFFFFFFn);
+    var retainedHeader0High = Number(retainedHeader0 >> 32n);
+    var retainedHeader1Low = Number(retainedHeader1 & 0xFFFFFFFFn);
+    var retainedHeader1High = Number(retainedHeader1 >> 32n);
+    var retainedStorageLow = Number(addressPlan.storageSize) >>> 0;
+    var retainedStorageHigh = Math.floor(Number(addressPlan.storageSize) / 0x100000000);
     var rootTiming = {startedAt: collectRootScanTiming ? Date.now() : 0,
-        clearMs: 0, readMs: 0,
-        scanMs: 0, chunksRead: 0, wordReads: 0};
+        clearMs: 0, readMs: 0, tailMs: 0, viewMs: 0,
+        scanMs: 0, chunksRead: 0, wordReads: 0,
+        capturePath: "read64"};
 
 
     function rememberRetainedArray(address, bytes, offset) {
@@ -211,12 +219,13 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
         }
     }
 
-    function scanRetainedBoundary(previousTail, previousStart, buffer) {
-        if (!previousTail || previousTail.length !== 0x5A0) {
+    function scanRetainedBoundary(previousTail, previousStart, headBytes) {
+        if (!previousTail || previousTail.length !== 0x5A0 ||
+            !headBytes || headBytes.length !== 0x5A0) {
             return;
         }
 
-        var boundary = previousTail.concat(copyNativeBytes(buffer, 0x5A0));
+        var boundary = previousTail.concat(headBytes);
         for (var offset = 0; offset < 0x5A0; offset += 8) {
             rememberRetainedArray(previousStart + offset, boundary, offset);
         }
@@ -235,7 +244,10 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
         rootTiming: collectRootScanTiming ? {
             clearMs: rootTiming.clearMs,
             readMs: rootTiming.readMs,
+            tailMs: rootTiming.tailMs,
+            viewMs: rootTiming.viewMs,
             scanMs: rootTiming.scanMs,
+            capturePath: rootTiming.capturePath,
             lookupMs: Math.max(0, Date.now() - rootTiming.startedAt -
                 rootTiming.clearMs - rootTiming.readMs - rootTiming.scanMs),
             chunksRead: rootTiming.chunksRead,
@@ -250,6 +262,7 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
 
     domainSession = opened;
     var cloneHandles = [];
+    var chunkView = null;
     var verified = false;
 
     try {
@@ -276,6 +289,30 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
 
         if (!captureBuf) {
             return lookupResult(false);
+        }
+
+        /*
+         * Every chunk is read into the same buffer, so one view serves the whole
+         * capture. It is null whenever the core exposes no `addrof` or the self-test
+         * refuses, and the scan then keeps the read64 path.
+         */
+        chunkView = optimizeRootCandidateScan
+            ? openChunkView(captureBuf, config.ROOT_CAPTURE_CHUNK) : null;
+
+        if (collectRootScanTiming) {
+            /*
+             * "view+bytes" says the boundary pass could read its bytes through the view.
+             * A plain "view" means V8 kept a pointer per view, so only the word loop uses
+             * it and the tail keeps the read64 cost, which is worth knowing before
+             * blaming a missing gain on the wrong change.
+             */
+            if (!chunkView) {
+                rootTiming.capturePath = "read64";
+            } else if (chunkView.bytes) {
+                rootTiming.capturePath = "view+bytes";
+            } else {
+                rootTiming.capturePath = "view";
+            }
         }
 
         var domainCandidates = [];
@@ -333,17 +370,36 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
                 return lookupResult(false);
             }
 
+            var tailStartedAt = collectRootScanTiming ? Date.now() : 0;
+            var boundaryHead;
+
+            if (chunkView && chunkView.bytes) {
+                boundaryHead = toByteArray(chunkView.bytes, 0, 0x5A0);
+            } else {
+                boundaryHead = copyNativeBytes(captureBuf, 0x5A0);
+            }
+
             scanRetainedBoundary(retainedBoundaryTail,
-                                 retainedBoundaryAddress, captureBuf);
+                                 retainedBoundaryAddress, boundaryHead);
 
             if (!optimizeRootCandidateScan) {
                 scanRetainedNativeChunk(captureBuf, chunkAddress, true);
             }
 
-            retainedBoundaryTail = copyNativeBytes(captureBuf + BigInt(config.ROOT_CAPTURE_CHUNK - 0x5A0),
-                                                   0x5A0);
+            if (chunkView && chunkView.bytes) {
+                retainedBoundaryTail = toByteArray(chunkView.bytes,
+                                                   config.ROOT_CAPTURE_CHUNK - 0x5A0, 0x5A0);
+            } else {
+                retainedBoundaryTail = copyNativeBytes(captureBuf +
+                    BigInt(config.ROOT_CAPTURE_CHUNK - 0x5A0), 0x5A0);
+            }
+
             retainedBoundaryAddress = chunkAddress +
                 config.ROOT_CAPTURE_CHUNK - 0x5A0;
+
+            if (collectRootScanTiming) {
+                rootTiming.tailMs += Date.now() - tailStartedAt;
+            }
 
             var scanInput = {buffer: captureBuf,
                 chunkAddress, carry, candidates: domainCandidates,
@@ -353,9 +409,22 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
                 retainedHeader0, retainedHeader1,
                 rememberRetainedArray, rememberRetainedOwner,
                 copyNativeBytes};
-            var scannedChunk = optimizeRootCandidateScan
-                ? scanRootDomainChunkPrefiltered(scanInput)
-                : scanRootDomainChunk(scanInput);
+            var scannedChunk;
+            var viewStartedAt = collectRootScanTiming ? Date.now() : 0;
+
+            if (!optimizeRootCandidateScan) {
+                scannedChunk = scanRootDomainChunk(scanInput);
+            } else if (chunkView) {
+                scanInput.words = chunkView.words;
+                scannedChunk = scanRootDomainChunkFromView(scanInput);
+            } else {
+                scannedChunk = scanRootDomainChunkPrefiltered(scanInput);
+            }
+
+            if (collectRootScanTiming) {
+                rootTiming.viewMs += Date.now() - viewStartedAt;
+            }
+
             domainCandidates = scannedChunk.candidates;
             domainCandidateSeen = scannedChunk.seen;
 
@@ -428,8 +497,10 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
                     }
                 }
 
-                await verboseLog("Root scan: owner-array[0x" + ownerArrayKey +
-                    "] " + ownerArrayState + ".");
+                if (isVerboseLogging()) {
+                    await verboseLog("Root scan: owner-array[0x" + ownerArrayKey +
+                        "] " + ownerArrayState + ".");
+                }
             }
         }
 
@@ -466,27 +537,35 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
                 captureStart, captureEnd};
         }
 
-        await verboseLog("Root scan: cache arrays=" + retainedArrays.length +
-            " owners=" + retainedOwners.length + " pairs=" + retainedPairKeys.length +
-            " · capture=0x" + captureStart.toString(16) + "..0x" +
-            captureEnd.toString(16) + " · anchor=0x" + anchor.toString(16) + ".");
+        if (isVerboseLogging()) {
+            await verboseLog("Root scan: cache arrays=" + retainedArrays.length +
+                " owners=" + retainedOwners.length + " pairs=" + retainedPairKeys.length +
+                " · capture=0x" + captureStart.toString(16) + "..0x" +
+                captureEnd.toString(16) + " · anchor=0x" + anchor.toString(16) + ".");
+        }
 
         if (retainedArrays.length) {
-            await verboseLog("Root scan: array[0]=0x" +
-                retainedArrays[0].address.toString(16) + ".");
+            if (isVerboseLogging()) {
+                await verboseLog("Root scan: array[0]=0x" +
+                    retainedArrays[0].address.toString(16) + ".");
+            }
         }
 
         for (var rejectIndex = 0; rejectIndex < retainedArrayRejects.length;
             rejectIndex++) {
             var reject = retainedArrayRejects[rejectIndex];
 
-            await verboseLog("Root scan: array at 0x" + reject.address.toString(16) +
-                " matched the plan header but its tail guard refused it · tail=" +
-                AnalysisBytes.toHex(reject.tail, 0, reject.tail.length) + ".");
+            if (isVerboseLogging()) {
+                await verboseLog("Root scan: array at 0x" + reject.address.toString(16) +
+                    " matched the plan header but its tail guard refused it · tail=" +
+                    AnalysisBytes.toHex(reject.tail, 0, reject.tail.length) + ".");
+            }
         }
 
-        await verboseLog("Root scan: plan key=" +
-            AnalysisBytes.toHex(addressPlan.bytes, 0, 0x28) + ".");
+        if (isVerboseLogging()) {
+            await verboseLog("Root scan: plan key=" +
+                AnalysisBytes.toHex(addressPlan.bytes, 0, 0x28) + ".");
+        }
 
         if (!retainedCacheLayout && retainedOwners.length) {
             for (var probeIndex = 0;
@@ -509,18 +588,22 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
                             arrayProbe.bytes[probeOffset + 0x11]);
                     }
 
-                    await verboseLog("Root scan: owner[" + probeIndex +
-                        "]=0x" + retainedOwners[probeIndex].address.toString(16) +
-                        " array=0x" + ownerArray.toString(16) + " · header=" +
-                        AnalysisBytes.toHex(arrayProbe.bytes, 0, 0x30) +
-                        " · tail0=" + AnalysisBytes.toHex(arrayProbe.bytes, 0x30, 0x90) +
-                        " · slots=" + slotSummary.join(" ") +
-                        " · plan-header=" +
-                        formatRetainedArrayHeaderFaults(arrayProbe.bytes) + ".");
+                    if (isVerboseLogging()) {
+                        await verboseLog("Root scan: owner[" + probeIndex +
+                            "]=0x" + retainedOwners[probeIndex].address.toString(16) +
+                            " array=0x" + ownerArray.toString(16) + " · header=" +
+                            AnalysisBytes.toHex(arrayProbe.bytes, 0, 0x30) +
+                            " · tail0=" + AnalysisBytes.toHex(arrayProbe.bytes, 0x30, 0x90) +
+                            " · slots=" + slotSummary.join(" ") +
+                            " · plan-header=" +
+                            formatRetainedArrayHeaderFaults(arrayProbe.bytes) + ".");
+                    }
                 } else {
-                    await verboseLog("Root scan: owner[" + probeIndex +
-                        "] array read failed at 0x" + ownerArray.toString(16) +
-                        " (" + (arrayProbe.error || "unknown") + ").");
+                    if (isVerboseLogging()) {
+                        await verboseLog("Root scan: owner[" + probeIndex +
+                            "] array read failed at 0x" + ownerArray.toString(16) +
+                            " (" + (arrayProbe.error || "unknown") + ").");
+                    }
                 }
             }
         }
@@ -811,6 +894,8 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
 
         return lookupResult(verified);
     } finally {
+        closeChunkView(chunkView);
+
         if (cloneHandles.length) {
             for (var leftIndex = cloneHandles.length - 1;
                 leftIndex >= 0; leftIndex--) {
@@ -846,26 +931,47 @@ export async function inspectFspIdentityTargetsReadOnly(input) {
             config.ROOT_CAPTURE_CHUNKS !== 31;
     }
 
+    /*
+     * The boundary pass asks these two questions 195 times per chunk, on byte arrays.
+     * A qword comparison through readU64LE rebuilds a BigInt in eight shift-and-or steps,
+     * which made the pass cost 9.7 ms per chunk. Comparing the two 32-bit halves asks the
+     * same question with plain integers: the pair (low, high) is the qword, so equality of
+     * both halves is equality of the qword, with no BigInt anywhere.
+     */
     function isRetainedArrayRecord(bytes, offset) {
-        return offset < 0 || offset + 0x5A0 > bytes.length ||
-            AnalysisBytes.readU64LE(bytes, offset) !== retainedHeader0 ||
-            AnalysisBytes.readU64LE(bytes, offset + 8) !== retainedHeader1 ||
-            bytes[offset + 0x10] !== 0 ||
-            AnalysisBytes.readU64LE(bytes, offset + 0x18) !== 0n ||
-            AnalysisBytes.readU64LE(bytes, offset + 0x20) !== 0n ||
-            AnalysisBytes.readU64LE(bytes, offset + 0x28) !== 0n ||
-            !isSafeCacheTailOrCleanEntries(bytes, offset + 0x30,
-                                           Number(addressPlan.storageSize));
+        if (offset < 0 || offset + 0x5A0 > bytes.length) {
+            return true;
+        }
+
+        if (!isWordEqual(bytes, offset, retainedHeader0Low, retainedHeader0High) ||
+            !isWordEqual(bytes, offset + 8, retainedHeader1Low, retainedHeader1High) ||
+            bytes[offset + 0x10] !== 0) {
+            return true;
+        }
+
+        if (!isZeroWord(bytes, offset + 0x18) ||
+            !isZeroWord(bytes, offset + 0x20) ||
+            !isZeroWord(bytes, offset + 0x28)) {
+            return true;
+        }
+
+        return !isSafeCacheTailOrCleanEntries(bytes, offset + 0x30,
+                                              Number(addressPlan.storageSize));
     }
 
     function isRetainedOwnerRecord(bytes, offset) {
-        return offset < 0 || offset + 0x78 > bytes.length ||
-            AnalysisBytes.readU64LE(bytes, offset + 0x20) !==
-                BigInt(addressPlan.storageSize) ||
-            AnalysisBytes.readU64LE(bytes, offset + 0x28) !== 0x4000n ||
-            AnalysisBytes.readU64LE(bytes, offset + 0x50) !== 0x5A0n ||
-            AnalysisBytes.readU32LE(bytes, offset + 0x58) !== 10 ||
-            AnalysisBytes.readU64LE(bytes, offset + 0x60) !== 14n;
+        if (offset < 0 || offset + 0x78 > bytes.length) {
+            return true;
+        }
+
+        if (!isWordEqual(bytes, offset + 0x20, retainedStorageLow, retainedStorageHigh) ||
+            !isWordEqual(bytes, offset + 0x28, 0x4000, 0) ||
+            !isWordEqual(bytes, offset + 0x50, 0x5A0, 0) ||
+            u32Low(bytes, offset + 0x58) !== 10) {
+            return true;
+        }
+
+        return !isWordEqual(bytes, offset + 0x60, 14, 0);
     }
 
     function hasInvalidNativeRetainedArrayHeader(buffer, offset) {
@@ -1158,6 +1264,336 @@ export function scanRootDomainChunkPrefiltered(input) {
     }
 
     return {candidates, seen, reads};
+}
+
+/**
+ * The same pass, reading the chunk through a `Uint32Array` the payload owns.
+ *
+ * `read64` pays a full victim-array round trip per qword (1.46 us measured) and the
+ * pass reads one per offset; indexing a view over the same bytes costs 0.17 us and
+ * touches no primitive at all (PLAT-10). Every decision below is the decision the
+ * read64 pass makes: the hot comparisons run on 32 bits, and as soon as a word
+ * matches the plan header, an owner size or the canonical shape, the code rebuilds
+ * the BigInt and hands it to the same helper the native pass uses.
+ *
+ * `input.words` must cover the chunk. Callers get one from `openChunkView`, which
+ * returns null when the core exposes no `addrof`.
+ */
+export function scanRootDomainChunkFromView(input) {
+    const config = input.config;
+    const buffer = input.buffer;
+    const chunkAddress = input.chunkAddress;
+    const carry = input.carry;
+    const candidates = input.candidates.slice();
+    const seen = {...input.seen};
+    const chunkLength = config.ROOT_CAPTURE_CHUNK;
+    const words = input.words;
+    /*
+     * The constants compared against, split once, so the hot path never builds a
+     * BigInt. Comparing the halves is the same test as comparing the values.
+     */
+    const header0Low = Number(input.retainedHeader0 & 0xFFFFFFFFn);
+    const header0High = Number((input.retainedHeader0 >> 32n) & 0xFFFFFFFFn);
+    const ownerSizeLow = Number(input.retainedOwnerSize & 0xFFFFFFFFn);
+    const ownerSizeHigh = Number((input.retainedOwnerSize >> 32n) & 0xFFFFFFFFn);
+    var reads = 0;
+
+    for (var offset = 0; offset + 0x20 <= chunkLength; offset += 8) {
+        var wordIndex = offset >>> 2;
+        var firstHigh = words[wordIndex + 1];
+        var candidateAddress = chunkAddress + offset;
+
+        /*
+         * The native pass folds the owner scan into this one and keeps a four-slot
+         * ring so the word at +0x20 is not read twice. Indexing makes the reuse free,
+         * so this pass keeps no ring and reads each qword exactly once.
+         */
+        if (offset + 0x78 <= chunkLength) {
+            var ownerIndex = (offset + 0x20) >>> 2;
+
+            if (words[ownerIndex] === ownerSizeLow && words[ownerIndex + 1] === ownerSizeHigh) {
+                var ownerPointer = buffer + BigInt(offset);
+                var ownerWord = (BigInt(words[ownerIndex + 1]) << 32n) | BigInt(words[ownerIndex]);
+
+                if (isRetainedOwnerAtPointer(ownerPointer, input, ownerWord)) {
+                    input.rememberRetainedOwner(candidateAddress,
+                                                input.copyNativeBytes(ownerPointer, 0x78), 0);
+                }
+            }
+        }
+
+        /*
+         * Nine words out of ten fail both shapes on their high half alone, so the low half
+         * is only read once the high half leaves a chance. This is the same decision as
+         * testing both halves: a header needs its exact high half, and a canonical pointer
+         * needs a high half in [1, 0x7F].
+         */
+        if (firstHigh !== header0High && (firstHigh < 1 || firstHigh > 0x7F)) {
+            continue;
+        }
+
+        var firstLow = words[wordIndex];
+        var headerMatch = input.scanRetainedArrays && offset + 0x5A0 <= chunkLength &&
+            firstLow === header0Low && firstHigh === header0High;
+        /*
+         * isCanonicalPointer, decided on 32 bits: 0x100000000 <= value < 0x8000000000
+         * and a multiple of 8. A value with a non-zero high word already exceeds
+         * 0x28E0, so the small-value test of the native pass is implied here.
+         */
+        var canonical = firstHigh >= 1 && firstHigh <= 0x7F && (firstLow & 7) === 0;
+
+        if (!headerMatch && !canonical) {
+            continue;
+        }
+
+        /*
+         * The domain shape needs `second - first == 0x58`, and about 1 881 words per
+         * chunk look canonical in a heap full of pointers. Testing the delta on the
+         * view rejects them for two array reads instead of a read64 plus two BigInt
+         * constructions, which is what made this pass cost 19 ms per chunk.
+         */
+        var nextLow = words[wordIndex + 2];
+        var nextHigh = words[wordIndex + 3];
+        var shiftedLow = firstLow + 0x58;
+        var shiftCarry = shiftedLow > 0xFFFFFFFF ? 1 : 0;
+        var deltaMatches = nextLow === (shiftedLow >>> 0) && nextHigh === firstHigh + shiftCarry;
+
+        if (!headerMatch && !deltaMatches) {
+            continue;
+        }
+
+        var candidatePointer = buffer + BigInt(offset);
+        var candidateFirst = (BigInt(firstHigh) << 32n) | BigInt(firstLow);
+        /* Explicit reset: `var` is function-scoped, so this survives the iteration. */
+        var candidateSecond = undefined;
+
+        if (headerMatch) {
+            candidateSecond = read64(candidatePointer + 8n);
+            reads++;
+
+            if (isRetainedArrayAtPointer(candidateSecond, candidatePointer, input)) {
+                input.rememberRetainedArray(candidateAddress,
+                                            input.copyNativeBytes(candidatePointer, 0x5A0), 0);
+            }
+        }
+
+        if (!canonical) {
+            continue;
+        }
+
+        if (candidateSecond === undefined) {
+            candidateSecond = (BigInt(nextHigh) << 32n) | BigInt(nextLow);
+        }
+
+        if (candidateSecond - candidateFirst !== 0x58n) {
+            continue;
+        }
+
+        var vptrPairRoot = candidateFirst - 0x28E0n;
+
+        if (!RootLayout.isCanonicalPointer(candidateSecond) ||
+            !RootLayout.isCanonicalPointer(vptrPairRoot) ||
+            vptrPairRoot + 0x5880n >= 0x8000000000n) {
+            continue;
+        }
+
+        var candidateManager = read64(candidatePointer + 0x18n);
+        reads++;
+
+        var candidate = recordRootDomainCandidate(candidateAddress, candidateFirst,
+                                                  candidateSecond, candidateManager);
+
+        if (candidate) {
+            var key = candidate.address.toString(16) + ":" +
+                candidate.rootVptr.toString(16) + ":" +
+                candidate.manager.toString(16);
+
+            if (!seen[key]) {
+                seen[key] = true;
+                candidates.push(candidate);
+            }
+        }
+    }
+
+    if (carry && carry.bytes.length === 0x18) {
+        var boundary = carry.bytes.concat(input.copyNativeBytes(buffer, 0x18));
+        for (var boundaryOffset = 0; boundaryOffset < 0x18;
+            boundaryOffset += 8) {
+            var boundaryAddress = carry.address + boundaryOffset;
+            var boundaryFirst = AnalysisBytes.readU64LE(boundary, boundaryOffset);
+            var boundarySecond = AnalysisBytes.readU64LE(boundary,
+                                                         boundaryOffset + 8);
+
+            if (boundarySecond - boundaryFirst !== 0x58n ||
+                boundaryFirst < 0x28E0n) {
+                continue;
+            }
+
+            var boundaryRootVptr = boundaryFirst - 0x28E0n;
+
+            if (!RootLayout.isCanonicalPointer(boundaryFirst) ||
+                !RootLayout.isCanonicalPointer(boundarySecond) ||
+                !RootLayout.isCanonicalPointer(boundaryRootVptr) ||
+                boundaryRootVptr + 0x5880n >= 0x8000000000n) {
+                continue;
+            }
+
+            var boundaryManager = AnalysisBytes.readU64LE(boundary,
+                                                          boundaryOffset + 0x18);
+            var boundaryCandidate = recordRootDomainCandidate(boundaryAddress,
+                                                              boundaryFirst, boundarySecond, boundaryManager);
+
+            if (boundaryCandidate) {
+                var boundaryKey = boundaryCandidate.address.toString(16) + ":" +
+                    boundaryCandidate.rootVptr.toString(16) + ":" +
+                    boundaryCandidate.manager.toString(16);
+
+                if (!seen[boundaryKey]) {
+                    seen[boundaryKey] = true;
+                    candidates.push(boundaryCandidate);
+                }
+            }
+        }
+    }
+
+    return {candidates, seen, reads};
+}
+
+/*
+ * Marker written into the buffer before the view is trusted. The next IStorage::Read
+ * overwrites the first chunk, so it leaves no trace behind.
+ */
+const CHUNK_VIEW_MARKER = 0x0F1E2D3C4B5A6978n;
+const CHUNK_VIEW_MARKER_LOW = 0x4B5A6978;
+const CHUNK_VIEW_MARKER_HIGH = 0x0F1E2D3C;
+
+/**
+ * The 32-bit halves of a little-endian qword inside a byte array.
+ *
+ * `>>> 0` normalises the sign bit that `<< 24` introduces, so both halves compare as
+ * unsigned values against constants written the same way.
+ */
+export function u32Low(bytes, offset) {
+    return (bytes[offset] | (bytes[offset + 1] << 8) |
+        (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0;
+}
+
+export function isWordEqual(bytes, offset, low, high) {
+    return u32Low(bytes, offset) === low && u32Low(bytes, offset + 4) === high;
+}
+
+export function isZeroWord(bytes, offset) {
+    return isWordEqual(bytes, offset, 0, 0);
+}
+
+/** Copy one region of a byte view into the plain array the record predicates read. */
+export function toByteArray(bytes, start, length) {
+    var out = new Array(length);
+
+    for (var i = 0; i < length; i++) {
+        out[i] = bytes[start + i];
+    }
+
+    return out;
+}
+
+/**
+ * Put one view's own buffer back.
+ *
+ * The external pointer and the base pointer are per view, not per buffer: a second
+ * `Uint8Array` over the same `ArrayBuffer` keeps its own pair, which is why both views
+ * are repointed and both are restored.
+ */
+function writeViewPointer(object, external, base) {
+    if (!object) {
+        return;
+    }
+
+    write64(object + 0x28n, external);
+    write64(object + 0x30n, base);
+}
+
+/**
+ * Point a pair of views at a native buffer, or give up and leave native memory alone.
+ *
+ * The word view serves the scan pass, the byte view serves the boundary pass. Each keeps
+ * its own external pointer, so each is repointed. The self-test then proves both follow
+ * the marker before the caller trusts them: a view that silently kept its own buffer
+ * would hand back zeros, and a scan over zeros finds nothing without failing.
+ */
+function openChunkView(address, length) {
+    if (typeof addrof !== "function") {
+        return null;
+    }
+
+    var view = {words: new Uint32Array(length >>> 2), bytes: new Uint8Array(length),
+        wordsObject: null, bytesObject: null,
+        savedWordsExternal: 0n, savedWordsBase: 0n,
+        savedBytesExternal: 0n, savedBytesBase: 0n};
+
+    try {
+        var wordsObject = addrof(view.words);
+        var wordsExternal = read64(wordsObject + 0x28n);
+        var wordsBase = read64(wordsObject + 0x30n);
+        var bytesObject = addrof(view.bytes);
+        var bytesExternal = read64(bytesObject + 0x28n);
+        var bytesBase = read64(bytesObject + 0x30n);
+
+        /*
+         * `+0x28` is the external pointer and `+0x30` the base pointer. A plain view has
+         * a zero base pointer, so the external pointer alone is the data address
+         * (PLAT-11: reading the two as one 64-bit word is what makes the loader's own
+         * `get_backing_store` land 0x23b4_0000_0000 above the buffer).
+         */
+        writeViewPointer(wordsObject, address, 0n);
+        view.wordsObject = wordsObject;
+        view.savedWordsExternal = wordsExternal;
+        view.savedWordsBase = wordsBase;
+
+        writeViewPointer(bytesObject, address, 0n);
+        view.bytesObject = bytesObject;
+        view.savedBytesExternal = bytesExternal;
+        view.savedBytesBase = bytesBase;
+    } catch {
+        closeChunkView(view);
+
+        return null;
+    }
+
+    var marked = false;
+
+    try {
+        write64(address, CHUNK_VIEW_MARKER);
+        marked = view.words[0] === CHUNK_VIEW_MARKER_LOW &&
+            view.words[1] === CHUNK_VIEW_MARKER_HIGH &&
+            u32Low(view.bytes, 0) === CHUNK_VIEW_MARKER_LOW &&
+            u32Low(view.bytes, 4) === CHUNK_VIEW_MARKER_HIGH;
+    } catch {
+        marked = false;
+    }
+
+    if (!marked) {
+        closeChunkView(view);
+
+        return null;
+    }
+
+    return view;
+}
+
+/**
+ * Give both arrays back their own buffers.
+ *
+ * Leaving a pointer in place would make V8 free a buffer the payload does not own
+ * once the array is collected, so this runs on every exit of the capture loop.
+ */
+function closeChunkView(view) {
+    if (!view) {
+        return;
+    }
+
+    writeViewPointer(view.wordsObject, view.savedWordsExternal, view.savedWordsBase);
+    writeViewPointer(view.bytesObject, view.savedBytesExternal, view.savedBytesBase);
 }
 
 /** Copy the last 0x18 bytes of a capture chunk, which carry the domain tail. */

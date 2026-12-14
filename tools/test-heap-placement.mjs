@@ -16,7 +16,7 @@
  */
 
 import assert from "node:assert/strict";
-import {planGuardLadder, predictMarkerOffset} from "../src/core/config.mjs";
+import {predictMarkerOffset} from "../src/core/config.mjs";
 import {
     allocateChunk,
     allocatePages,
@@ -232,42 +232,6 @@ for (const runPages of [1, 2, 3, 4, 5, 6]) {
         assert.equal(state.array.address - buffer.address, predicted,
                      "run " + runPages + " with " + guardCount + " guards must replay the form");
     }
-}
-
-/* ----- The ladder: the smallest aim each run length can be shot at ----- */
-
-const LADDER_CASES = [
-    {runPages: 1, aim: 0x340, guardCount: 2},
-    {runPages: 2, aim: 0x670, guardCount: 4},
-    {runPages: 3, aim: 0x340, guardCount: 7},
-    {runPages: 4, aim: 0x670, guardCount: 9},
-    {runPages: 5, aim: 0x340, guardCount: 12},
-    {runPages: 6, aim: 0x670, guardCount: 14}
-];
-
-for (const expected of LADDER_CASES) {
-    const rungs = planGuardLadder({runPages: expected.runPages});
-
-    assert.ok(rungs.length > 0, "the ladder has a rung for run " + expected.runPages);
-    assert.equal(rungs[0].aim, expected.aim,
-                 "run " + expected.runPages + " has the smallest reachable aim");
-    assert.equal(rungs[0].guardCount, expected.guardCount,
-                 "run " + expected.runPages + " needs that many guards");
-
-    for (const rung of rungs) {
-        assert.ok(rung.aim > 0, "a rung never aims at or under the buffer");
-        assert.equal(rung.guardChunks % 2, 0, "a rung uses whole guards");
-        assert.ok(rung.carvedPages <= expected.runPages - 1,
-                  "a rung only carves pages the run can supply");
-    }
-}
-
-/* The production rung stays reachable: two guards, the calibrated aim. */
-{
-    const legacy = planGuardLadder({runPages: 3}).find(rung => rung.guardCount === 2);
-
-    assert.ok(legacy, "the two-guard rung is still in the ladder");
-    assert.equal(legacy.aim, 0x2340, "and it is the calibrated aim");
 }
 
 /* ----- Layout independence: the run matters, the address does not ----- */

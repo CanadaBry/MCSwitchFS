@@ -17,6 +17,15 @@ const memory = new Map();
 
 const context = vm.createContext({
     write8: (address, value) => memory.set(Number(address), Number(value)),
+    /* The mock keeps a byte map, so a 64-bit write lands exactly like its eight single bytes. */
+    write64: (address, value) => {
+        const base = Number(address);
+        const word = BigInt(value);
+
+        for (let i = 0; i < 8; i++) {
+            memory.set(base + i, Number((word >> BigInt(i * 8)) & 0xFFn));
+        }
+    },
     writeXDesc: (packet, offset, buffer, length) => descriptors.push({packet, offset, buffer, length}),
     BigInt,
     Number,
@@ -24,13 +33,19 @@ const context = vm.createContext({
     Array
 });
 
+const waveSource = fs.readFileSync(`${ROOT}/src/core/helpers/wave.mjs`, "utf8");
+const payloadFunctions = [
+    "isValidMarkerRange",
+    "buildCopyPayloadPieces",
+    "payloadWordAt",
+    "writePieceToBuffer",
+    "configurePayload"
+].map(name => waveSource.match(new RegExp("function " + name + "[\\s\\S]*?\\n}"))[0]);
+
 vm.runInThisContext(fs.readFileSync(`${ROOT}/src/core/analysis/bytes.js`, "utf8"));
 context.AnalysisBytes = globalThis.AnalysisBytes;
-vm.runInContext(fs.readFileSync(`${ROOT}/src/core/helpers/wave.mjs`, "utf8")
-    .match(/function isValidMarkerRange[\s\S]*?\n}/)[0] +
-    "\n" + fs.readFileSync(`${ROOT}/src/core/helpers/wave.mjs`, "utf8")
-    .match(/function configurePayload[\s\S]*?\n}/)[0] +
-    "\nthis.configurePayload = configurePayload;",
+vm.runInContext(payloadFunctions.join("\n") +
+                "\nthis.configurePayload = configurePayload;",
                 context
 );
 

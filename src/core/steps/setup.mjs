@@ -81,7 +81,6 @@ export async function openFspSessions({helpers}) {
     const handles = {
         auxiliaryStorageHandle: 0,
         candidateHandle: 0,
-        drainStorages: [],
         extentTriggerHandle: 0,
         extraStorages: [],
         pinHandle: 0,
@@ -418,7 +417,7 @@ function commitScratchTree(savedHandle) {
  *
  * `extraSaveClones` adds one save clone per guard the dose borrows from a path slot. The path
  * slots send on root clones, and a rename issued there acts on the wrong mount: the request is
- * rejected before it reaches the save directory, which is what bench B measured.
+ * rejected before it reaches the save directory.
  */
 export async function openStorageAndClones({
     helpers,
@@ -443,7 +442,7 @@ export async function openStorageAndClones({
     const storageHandle = openContentStorage(rootSession);
     const countersAfter = traceOpen ? readAllocationCounters(rootSession, pktBuf) : null;
 
-    if (traceOpen) {
+    if (isVerboseLogging()) {
         await verboseLog("OPEN: label=storage" + formatOpenFootprint(countersBefore, countersAfter));
     }
 
@@ -738,13 +737,12 @@ export async function checkPathPair({
             guardControlDetail);
     }
 
-    // Auxiliary IStorage.
     const traceAuxiliary = isVerboseLogging();
     const auxiliaryBefore = traceAuxiliary ? readAllocationCounters(rootSession, pktBuf) : null;
     auxiliaryStorageHandle = openContentStorage(rootSession);
     const auxiliaryAfter = traceAuxiliary ? readAllocationCounters(rootSession, pktBuf) : null;
 
-    if (traceAuxiliary) {
+    if (isVerboseLogging()) {
         await verboseLog("OPEN: label=auxiliary" + formatOpenFootprint(auxiliaryBefore, auxiliaryAfter));
     }
 
@@ -828,6 +826,7 @@ export async function prepareWaveInfrastructure({
     }
 
     const gates = createGateBlock();
+
     const plans = helpers.buildPlans({config: config, REQ, clearPkt,
         gates, pinPkt, prePkt, roleHandles,
         rootSession: rootSession, triggerBuf});
@@ -837,6 +836,7 @@ export async function prepareWaveInfrastructure({
     const preSendIndex = findSendForPacket(plans[9], prePkt);
 
     const waveData = buildWaveFrames(plans, REQ, triggerBuf, sendIndices);
+
     const workerResources = allocWorkerResources(13);
 
     const pinBk = allocPage(0x2000);
