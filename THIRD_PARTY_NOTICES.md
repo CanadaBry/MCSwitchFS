@@ -3,6 +3,17 @@
 This payload was developed as part of the author's CivSwitchFS research. It
 builds on techniques and prior work from the following projects.
 
+## bedROP
+
+- Project: [bedROP](https://github.com/falsidge/bedROP) (Minecraft Bedrock
+  Switch entrypoint and payload runner)
+- Author: falsidge
+- License: no license file was present in the repository
+
+The payload runs inside the bedROP Remote JS Loader and relies on the loader
+core it initializes (`sdk_base`, `call_rop`, memory helpers, logging, and the
+remote JavaScript transport).
+
 ## CivSwitch
 
 - Project: CivSwitch (Switch 1/2 Civilization VII userland exploit and Remote
@@ -11,11 +22,9 @@ builds on techniques and prior work from the following projects.
 - License: MIT
 - Copyright: Copyright (c) 2026 Gezine
 
-The payload runs inside the CivSwitch Remote JS Loader and relies on the loader
-core it initializes (`sdk_base`, `call_rop`, memory helpers, logging, and the
-remote JavaScript transport). The core helpers in `src/core/` were written for
-this research, but their execution environment and several low-level patterns
-come from CivSwitch.
+The core helpers in `src/core/` were written for this research, but several
+low-level patterns come from CivSwitch — bedROP itself credits Gezine for the
+original exploit.
 
 The optional persistence build composes this payload with the full CivSwitch
 bootstrap and stage decoder in `persist/`. Generated images

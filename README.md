@@ -1,8 +1,10 @@
-# CivSwitchFS
+# MCSwitchFS
 
-Filesystem privilege escalation for the Nintendo Switch 2, through the Civilization VII chat exploit.
+Filesystem privilege escalation for the Nintendo Switch 2, through the bedROP exploit.
 
-CivSwitchFS races `fsp-srv` heap allocations to rewrite a content-storage cache entry, then walks the resulting memory window to find the root filesystem object and its backends. All three stored PIDs are promoted to `1`, and the elevated session is exposed as `globalThis.fspSrv` for follow-up payloads.
+MCSwitchFS is a fork of [CivSwitchFS](https://github.com/ItsNerisma/CivSwitchFS), ported from Civilization VII to Minecraft.
+
+MCSwitchFS races `fsp-srv` heap allocations to rewrite a content-storage cache entry, then walks the resulting memory window to find the root filesystem object and its backends. All three stored PIDs are promoted to `1`, and the elevated session is exposed as `globalThis.fspSrv` for follow-up payloads.
 
 Semi-untethered: install the persistent payload once over the network, then every launch runs from the game save with no computer needed.
 
@@ -11,24 +13,18 @@ Semi-untethered: install the persistent payload once over the network, then ever
 
 ---
 
-### Demo
-
-https://streamable.com/wtcdnk
-
----
-
 ### Tested configuration
 
 - Nintendo Switch 2, firmware **23.0.1**
-- **Civilization VII 1.0.0**, physical cartridge
-- CivSwitch Remote JS Loader already running
+- **Minecraft 1.26.62**
+- bedROP Remote JS Loader already running
 
 ---
 
 ### Requirements
 
 - Node.js **20 or later** and npm
-- A Switch 2 with the CivSwitch Remote JS Loader running and reachable on the local network during the install
+- A Switch 2 with the bedROP Remote JS Loader running and reachable on the local network during the install
 
 ---
 
@@ -42,7 +38,7 @@ npm install
 
 #### Install the persistent payload
 
-With the CivSwitch Remote JS Loader running, install the persistent image:
+With the bedROP Remote JS Loader running, install the persistent image:
 
 ```bash
 npm run persist -- <console-ip>
@@ -68,7 +64,7 @@ Leave it running before the game loads the save: a receiver started later only s
 
 #### Launch from the save
 
-Restart Civilization VII, then load the save prepared for CivSwitchFS. The persistent image starts the exploit and payload from that save. No computer or network connection is needed for later launches.
+Restart Minecraft, then load the save prepared for MCSwitchFS. The persistent image starts the exploit and payload from that save. No computer or network connection is needed for later launches.
 
 #### Send a single run from the PC
 
@@ -121,18 +117,12 @@ npm run example:user-storage -- <console-ip>
 - **`STATE IS UNSAFE`**: do not close the game or reboot normally. Hard reboot by holding the power button for 15 seconds. See [the hard reboot explanation](BRICK_RISKS.md#why-a-hard-reboot-is-the-safe-option-here).
 - **`STATE IS UNKNOWN`**: cleanup could not be verified. Treat it as unsafe and hard reboot as described above.
 
-If several runs stop at the same alias readback state or memory discovery cannot find an address, start from a fresh Civ VII save and software data:
-
-1. Delete Civ VII save data in **System Settings > Data Management > Delete Save Data**. This also removes CivSwitchFS persistence stored in the game save.
-2. For a physical cartridge, eject it, select Civilization VII on the HOME menu, press **+**, then choose **Data Management > Delete Software**. Reinsert the cartridge afterward.
-3. Set up CivSwitch again, run `npm run persist -- <console-ip>` while its loader is reachable, then restart Civilization VII and load the prepared save.
-
-Alternatively you can also try to play with the heap by setting airplane mode on and off while in the game.
-
 ---
 
 ### Credits
 
+- **[falsidge/bedROP](https://github.com/falsidge/bedROP)**: the bedROP exploit — Minecraft Bedrock entrypoint and Remote JS Loader the payload runs inside
+- **[ItsNerisma/CivSwitchFS](https://github.com/ItsNerisma/CivSwitchFS)**: the upstream this fork is based on; race stack, heap layout, and promotion logic by Nerisma
 - **[Gezine/CivSwitch](https://github.com/Gezine/CivSwitch)**: userland exploit and persistent installer
 - **[pepsipu/ns2jb](https://gitlab.com/pepsipu/ns2jb)**: original FS exploit
 - **Slapah/CivSwitch**: first working ns2jb port for Civ VII. After his code was stolen, he chose to remove it.
