@@ -13,8 +13,8 @@ var RET_ENCODING = 0xD65F03C0n;
 
 /*
  * svc #imm16 encodes as 0xD4000001 | (imm16 << 5), so svcSetThreadActivity (0x32)
- * is 0xD4000641. Its offset is not recorded in offsets.js, because the wrapper
- * table moves between builds.
+ * is 0xD4000641. offsets.js pre-sets the MC value; the wrapper table moves
+ * between builds, so this scan stays as the zero-value fallback.
  */
 const SVC_32_ENCODING = 0xD4000641n;
 const SVC_WRAPPER_SCAN_BEFORE = 0x400n;
@@ -172,11 +172,16 @@ function walkGameThreads() {
         return null;
     }
 
-    const sentinel = manager + 0xF8n;
+    /*
+     * MC manager geometry (image B, probe GO 2026-12-15): read64(THREAD_MANAGER_PTR)
+     * -> M, and the circular list sentinel is M+0x2C0 — not the Civ7 manager+0xF8.
+     * Node handle +0x1B0 and next +0x00 are identical across the two builds.
+     */
+    const sentinel = manager + 0x2C0n;
     const seen = new Set();
     const threads = [];
     const buf = allocPage(0x20);
-    let node = read64(manager + 0xF8n);
+    let node = read64(manager + 0x2C0n);
     let visited = 0;
 
     for (; visited < THREAD_WALK_LIMIT && node !== sentinel && node !== 0n; visited++) {

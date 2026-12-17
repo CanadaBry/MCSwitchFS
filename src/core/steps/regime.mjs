@@ -74,7 +74,10 @@ export async function runRegimeGate({config} = {}) {
             reachedBand: false};
     }
 
-    const saveMount = getMountHandle("save");
+    // Same mount as setup.mjs: MC has no "save" mount — writable user content
+    // is under "user0" (verified live on this console by the foundation probe).
+    // Overridable for benches via globalThis.__CIVSWITCHFS_MOUNT__.
+    const saveMount = getMountHandle(globalThis.__CIVSWITCHFS_MOUNT__ || "user0");
 
     if (!saveMount) {
         closeHandle(rootSession);
@@ -489,7 +492,10 @@ export async function cleanupRegimeDrain({config} = {}) {
         return;
     }
 
-    const saveMount = getMountHandle("save");
+    // Same mount as setup.mjs: MC has no "save" mount — writable user content
+    // is under "user0" (verified live on this console by the foundation probe).
+    // Overridable for benches via globalThis.__CIVSWITCHFS_MOUNT__.
+    const saveMount = getMountHandle(globalThis.__CIVSWITCHFS_MOUNT__ || "user0");
 
     if (!saveMount) {
         closeHandle(rootSession);

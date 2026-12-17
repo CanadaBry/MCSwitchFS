@@ -441,9 +441,10 @@ export async function installDirectPin({
         closeReservationGroup(group, !releaseWasSent, pktBuf);
 
         /*
-         * A pin wave always fails `pre-release`: the pin itself consumes 6960 of the 12272
-         * bytes the group released, which is below the 9728 minimum by construction. Its
-         * verdict is `pinFirstWaveQualified`, not the window.
+         * A pin wave always fails `pre-release`: the pin's own allocation eats into the
+         * distance the group release leaves below the array, under the cache-held minimum by
+         * construction at any group size. Its verdict is `pinFirstWaveQualified`, not the
+         * window.
          */
         const pinWaveAccepted = createPinThisWave
             ? result.pinFirstWaveQualified === true

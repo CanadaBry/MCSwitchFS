@@ -913,7 +913,10 @@ export function analyzeWave(profile, wave, waveData, group, createPinThisWave, i
     var tailsExpected = tailResults.every(function(r) {
         return r !== 0xFFFFFFFF && (r & 0x3FFFFF) === 0x00320002;
     });
-    var reservationExpected = group.reserved === 59 &&
+    // The group must be complete at the size it was opened with: openReservationGroupCycle
+    // sizes every group from config.RESERVATION_GROUP_COUNT (falling back to 59), so the
+    // completeness check tracks the same figure rather than a hardcoded 59.
+    var reservationExpected = group.reserved === (config.RESERVATION_GROUP_COUNT || 59) &&
         group.failures.length === 0 && group.outer !== 0;
     var releaseWasSent = sendCodes[9] === 0;
     var isCacheCopyProfile = profile.indexOf("cache") === 0;

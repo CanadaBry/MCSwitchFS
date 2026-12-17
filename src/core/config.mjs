@@ -344,13 +344,20 @@ var BLIND_RESWEEP_ATTEMPTS = 1;
  * it by exactly one (128 cmd-400 objects charge one page, ALLOC-12 and ALLOC-11). The run size
  * has no client counter, so the schedule is a search starting at zero, the cheapest answer.
  *
+ * v3 burst validation (bedrop-port-v3), ascending 0..5: log 20261217-025013 fired the old
+ * [0, 1, 2, 2, 2, 2] primary and every entry read short at 0x670 with the dose full and the
+ * pages charged (c5 fell 0x11C0 per held page), so the run is wider than two held pages reach,
+ * or the held pages do not carve the run under the array at all. The ascending schedule climbs
+ * to B=5 and either lands the hit — proving the pages carve and naming the run size at
+ * B = Z - 2 — or reads short on every entry, which retires the burst arm's premise for this
+ * build.
+ *
  *   0  Z = 2   the plain shot, no burst at all
- *   1  Z = 3   one page held, the dominant boot on this build
- *   2  Z = 4   the next size up
- *   3  Z = 5   a boot carrying one page of fragment on top of a three-page run
- *   4  Z = 6   one more page of fragment
- *   5  Z = 7   the widest run the attempt budget reaches; safe to fire because the short at
- *              entry 4 has already proven Z >= 7
+ *   1  Z = 3   one page held
+ *   2  Z = 4   two pages held
+ *   3  Z = 5   three pages held
+ *   4  Z = 6   four pages held
+ *   5  Z = 7   five pages held, the top of the schedule
  *
  * Every entry fights with the same aim, 0x670. Each entry is paid for by the full short before
  * it: the hit lands at B = Z - 2 and the over-carve at B = Z - 1, so a page charged past a hit
@@ -771,8 +778,14 @@ export function createFspIdentityConfig({shot = null, attempt = 1} = {}) {
      * deferred-return delete -- never held storages, which reach the level and displace the
      * victim instead (PLACE-37). A grown pool can hit above the band, so a cap-exhausted gate
      * still lets the attempts run with the verdict on the log. Zero cycles on a fresh boot.
+     *
+     * bedrop-port-v3: DISABLED until the S1 counter-3 distribution on MC recalibrates the band.
+     * The 0x4000/0x40000 pair above is the Civ7 corpus's; running it unvalidated on MC would
+     * drain toward a number no MC boot has earned. The named verdict "regime-gate=off" is the
+     * honest log line until then (core.js settings line). REGIME_READFILL_* is unreachable
+     * while the gate is off — it rides inside runRegimeGate.
      */
-    var REGIME_GATE_ENABLED = true;
+    var REGIME_GATE_ENABLED = false;
     /*
      * The gate reads the level before any attempt runs, so its band is the START family, not
      * the before-alias product: the attempt's own carves consume 0x1c000-0x3c000 between the
@@ -833,8 +846,15 @@ export function createFspIdentityConfig({shot = null, attempt = 1} = {}) {
      * Two failures are known. Applied during a post-drain allocation storm, the freeze hung the
      * console: a send waited on a server path holding a lock owned by the paused thread. A
      * paused thread keeps whatever lock it holds, so the thaw has to run on every exit path.
+     *
+     * v3 S4: off for the race bench. All three S4 runs paused 24 of 25 game threads and died
+     * 50-170 ms later with no thaw -- the frozen screen is the paused threads, and the stall is
+     * the payload waiting on a frame promise or a lock a paused thread holds. The bench ran clean
+     * without the freeze before it landed here, so the freeze is the variable to isolate: one run
+     * without it says whether the wave machinery works on fw 23.0.1. Re-enable once the wave
+     * completes and the freeze geometry (which threads, which locks) is understood.
      */
-    var FREEZE_GAME_THREADS = true;
+    var FREEZE_GAME_THREADS = false;
     /*
      * Where the freeze is applied.
      *
@@ -850,8 +870,13 @@ export function createFspIdentityConfig({shot = null, attempt = 1} = {}) {
      * only output: the persistence path has no network, so the panel is the whole record. A run
      * captured on the PC with `--save-logs` reads nothing from it and saves one DOM append per
      * line plus the frame pacing.
+     *
+     * v3: off. The bench captures every run on the PC, and the panel displaces the loader's own
+     * log display with a CivSwitchFS-styled <pre>, which changes how the on-screen log looks.
+     * With the overlay off the loader's native display and TCP echo stay untouched and the
+     * persistence forwarder still runs, so the PC-side record loses nothing.
      */
-    var LOG_VISUAL_OVERLAY = true;
+    var LOG_VISUAL_OVERLAY = false;
     /*
      * Where the freeze ends. "copy" thaws as soon as the copy waves return, so discovery runs
      * on the live game, the regime of both known promotions. "promotion" would keep the game
@@ -907,10 +932,36 @@ export function createFspIdentityConfig({shot = null, attempt = 1} = {}) {
     var PIN_SKIP_BOTTLENECK = PIN_PHASE === "no-bottleneck" || PIN_PHASE === "neither";
     /*
      * Open groups before pinning and keep them alive through the attempt. Each group consumes
-     * 59 × 0xD0 chunks, conditioning the free list before later wave groups allocate.
-     * Zero disables the conditioning experiment.
+     * RESERVATION_GROUP_COUNT × 0xD0 chunks, conditioning the free list before later wave
+     * groups allocate. Zero disables the conditioning experiment.
      */
     var PRE_PIN_GROUPS = 0;
+    /*
+     * Reservation-group size: how many cmd-1200 objects each wave's group holds before W9
+     * releases it. The release is what leaves the free run below the descriptor array, so the
+     * group's chunk count is the one knob that directly sizes the run the shot aims into.
+     *
+     * v3 provenance (fresh write): 59 is the calibrated default both v3 S4 runs inherited, and
+     * they measured it — the burst arm charged exactly (c5 fell 0x11C0 per held page) yet the
+     * run under the array never moved: B=0/1/2 all short at 0x670 (logs 20261217-025013 and
+     * 20261217-030853). The v1 bench (bedrop-port, the source of truth for what worked)
+     * measured the same run and shaped it with this knob instead: probe #1 at 39 was negative
+     * (MC's run still >= 5, the run-4 aim moved the canary); probe #2 at 19 — a one-page
+     * group, 19 × 0xD0 = 0xF70 — landed the hit ("count-19 alias", 24/24 readbacks). The
+     * 2026-12-14 MC promotion ran at group=0xf70 (its ATTEMPT STATE lines) and aliased at
+     * 0x2670. v3 dropped the knob and inherited 59, so the sweep has been fighting an unshaped
+     * run; this restores the measured geometry with the burst sweep unchanged (no ladder:
+     * LADDER_CONFIRM_SHORTS stays 6 = BASE_ATTEMPTS).
+     *
+     * Safety is unchanged by the count: the heap-restore and pre-release gates are
+     * count-independent (pre-release measures the pin/clear probe allocation, the group term
+     * cancels), the pin wave's verdict is pinFirstWaveQualified rather than the window (both
+     * the 0xf70 and 0x2ff0 runs qualified the pin the same way), and the guard dose lands
+     * past the array on a one-page run — an over-shrink is a harmless miss, not a cross. The
+     * wave completeness check tracks the same figure (wave.mjs reservationExpected). Revert to
+     * 59 to restore the v3 default.
+     */
+    var RESERVATION_GROUP_COUNT = 19;
     var MAX_ADDRESS_CANDIDATES = 5;
     var MAX_POOL_REFINEMENT_READS = 16;
     var MAX_POOL_ANCHOR_CANDIDATES = 4;
@@ -1035,8 +1086,20 @@ export function createFspIdentityConfig({shot = null, attempt = 1} = {}) {
      * several requests can remain inside fsp-srv at once. BC saves allow that
      * overlap; DirectorySaveDataFileSystem does not, because m_accessor_mutex
      * serialises it. Without the spread there is no race to win.
+     *
+     * Slot 1 is the bottleneck IStorage::Read, and for it the delay is a margin lever,
+     * not just a spread entry. The copy-wave gate scores
+     * margin = bottleneck.end - tightestGuard.start and requires >= 300 us. A 64 KiB
+     * read on MC content storage finishes in roughly 0.3-1.1 ms, so starting it at the
+     * old 300 us left it long done before the guard window opened (release at ~1.7 ms
+     * plus the guard delays): log 20261217-023658 measured margin -565..-1526 us and
+     * the trigger's no-abort sample saw bottleneckFinished already set, so every copy
+     * wave was rejected "window not qualified". Holding slot 1 back to 3.2 ms keeps the
+     * read in flight across the guard window (margin ~ +1.5..+2.3 ms) and leaves
+     * bottleneckFinished clear when the trigger samples it. This is the same lever
+     * kayvzXD's bedropFS pulls to keep WAVE_READ_SIZE at 64 KiB.
      */
-    var roleDelays = [0, 300000, 350000, 450000, 550000, 650000, 1000000, 1200000, 1300000, 1700000];
+    var roleDelays = [0, 3200000, 350000, 450000, 550000, 650000, 1000000, 1200000, 1300000, 1700000];
     /*
      * Guard dose: the number of RenameFile requests the wave holds in flight before the
      * trigger. A guard sends one request with two 0x300-byte paths; the module allocates a
@@ -1185,6 +1248,7 @@ export function createFspIdentityConfig({shot = null, attempt = 1} = {}) {
         PIN_SKIP_DIRTY_WRITE,
         PIN_SKIP_BOTTLENECK,
         PRE_PIN_GROUPS,
+        RESERVATION_GROUP_COUNT,
         MAX_ADDRESS_CANDIDATES,
         MAX_POOL_REFINEMENT_READS,
         MAX_POOL_ANCHOR_CANDIDATES,

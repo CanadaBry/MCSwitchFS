@@ -110,6 +110,14 @@ export function installLoaderLogPatch({overlay = true} = {}) {
                 if (chained && typeof chained.catch === "function") {
                     chained.catch(() => {});
                 }
+
+                /*
+                 * Return the loader's own promise, not a resolved placeholder: the logger awaits
+                 * it to stay locked in step with the display, so the screen shows the latest line
+                 * and no backlog builds up to scroll stale content after the run. The catch above
+                 * keeps a display failure from surfacing as an unhandled rejection.
+                 */
+                return chained || Promise.resolve();
             }
 
             return Promise.resolve();

@@ -253,6 +253,17 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
     var pinCore = scheduling.core;
     var workerCount = workerRoles.length;
 
+    /*
+     * The wave's bounded waits, at production bounds. The wave is one synchronous task on the
+     * BedROP thread: the poll gives up after 15.36 s and each reap waits up to 5 s. The S4
+     * diagnostic caps (poll 5 s, reap 2 s) shrank the pin-wave worst case to ~11 s while the
+     * workers were unproven and the context died at the boundary; with the workers now proven on
+     * fw 23.0.1 (promotion landed) these are back at the final dance's production bounds. A
+     * healthy wave completes in milliseconds, so these are worst-case ceilings, not the path.
+     */
+    var pollBoundUs = 15360000;
+    var waitTimeoutNs = 5000000000n;
+
     var workers = new Array(13);
     var createFailed = false;
     for (var wi = 0; wi < workerCount; wi++) {
@@ -334,7 +345,7 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
                 continue;
             }
 
-            var rc = waitRawThread(workers[role].handle, 5000000000n,
+            var rc = waitRawThread(workers[role].handle, waitTimeoutNs,
                                    resources[role].waitBuf);
 
             if (rc === 0) {
@@ -360,9 +371,9 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
     var waveT0 = call_rop(F_Tick);
 
     /*
-     * Poll until every active worker has finished its last SEND, giving up after 15.36 s of
-     * wall time. The bound is expressed in microseconds, not in raw ticks: 480000000 ticks was
-     * that duration at 31.25 MHz and a different one wherever the counter runs at another rate.
+     * Poll until every active worker has finished its last SEND, giving up after pollBoundUs of
+     * wall time. The bound is expressed in microseconds, not in raw ticks: a fixed tick count
+     * would mean a different duration wherever the counter runs at another rate.
      */
     var done = 0;
     for (var iter = 0; iter < 30000; iter++) {
@@ -381,7 +392,7 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
             break;
         }
 
-        if (ticksToUs(call_rop(F_Tick) - waveT0) > 15360000) {
+        if (ticksToUs(call_rop(F_Tick) - waveT0) > pollBoundUs) {
             break;
         }
 
@@ -392,7 +403,7 @@ function executeWave(frames, scheduling, resources, gates, sendIndices,
     var safe = true;
     for (var wi = 0; wi < workerCount; wi++) {
         var role = workerRoles[wi];
-        var rc = waitRawThread(workers[role].handle, 5000000000n,
+        var rc = waitRawThread(workers[role].handle, waitTimeoutNs,
                                resources[role].waitBuf);
 
         if (rc === 0) {

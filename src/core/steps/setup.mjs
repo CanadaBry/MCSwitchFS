@@ -103,7 +103,13 @@ export async function openFspSessions({helpers}) {
         ...handles, rootSession, savedHandle, temporaryHandle
     });
 
-    const saveMount = getMountHandle("save");
+    /*
+     * MC has no "save" mount — the writable user content lives under "user0"
+     * (verified live on this console by the foundation probe). The name is
+     * overridable for benches via globalThis.__CIVSWITCHFS_MOUNT__, same hook
+     * regime.mjs reads.
+     */
+    const saveMount = getMountHandle(globalThis.__CIVSWITCHFS_MOUNT__ || "user0");
 
     if (!saveMount) {
         cleanupHandles();
